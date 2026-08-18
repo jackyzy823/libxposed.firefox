@@ -1,1 +1,6 @@
-com.android.settings
+org.mozilla.fenix
+org.mozilla.fenix.debug
+org.mozilla.firefox
+org.mozilla.firefox_beta
+org.mozilla.fennec
+

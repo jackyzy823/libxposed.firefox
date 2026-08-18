@@ -16,12 +16,15 @@ dependencyResolutionManagement {
                 includeGroup("io.github.libxposed")
             }
         }
+        maven {
+            url = uri("https://maven.mozilla.org/maven2")
+        }
     }
     versionCatalogs {
         create("libs")
     }
 }
 
-rootProject.name = "Xposed Example"
+rootProject.name = "Firefox Xposed Module"
 
 include(":app")

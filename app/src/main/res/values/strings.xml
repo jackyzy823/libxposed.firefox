@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Firefox Xposed Module</string>
+    <string name="xposed_description">This is an Xposed module for firefox</string>
+</resources>

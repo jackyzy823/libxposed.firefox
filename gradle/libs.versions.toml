@@ -2,10 +2,15 @@
 agp = "9.2.1"
 xposed-api = "102.0.0"
 xposed-service = "102.0.0"
+mozilla-components = "153.0.4"
 
 [plugins]
 agp-app = { id = "com.android.application", version.ref = "agp" }
 
 [libraries]
 libxposed-api = { group = "io.github.libxposed", name = "api", version.ref = "xposed-api" }
-libxposed-service = { group = "io.github.libxposed", name = "service", version.ref = "xposed-service" }
+#libxposed-service = { group = "io.github.libxposed", name = "service", version.ref = "xposed-service" }
+mozilla-components-browser-session-storage = { group = "org.mozilla.components", name = "browser-session-storage", version.ref = "mozilla-components"}
+mozilla-components-browser-state = { group = "org.mozilla.components", name = "browser-state", version.ref = "mozilla-components"}
+mozilla-components-concept-storage = { group = "org.mozilla.components", name = "concept-storage", version.ref = "mozilla-components"}
+mozilla-components-concept-engine = { group = "org.mozilla.components", name = "concept-engine", version.ref = "mozilla-components"}
