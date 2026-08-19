@@ -1,0 +1,36 @@
+This is a *very very very* personal project.
+
+I suffered from Firefox always been killed by OnePlus aggreesive background killer Athena and always crashing itself for no reason when i'm using private browsing.
+
+So i mimicked how Firefox itself persisting and restoring normal tabs.
+
+It will save to Public Download (encrypted) for backup and Firefox's data/files folder (for restoring)
+
+
+
+Here's something i learned from making xposed module.
+
+1. Since firefox is an open-source project. It is easy to use the class symbols from its published android-components.
+This is so-called linkage mode. You can use its symbol via `compileOnly(org.mozilla....)`.
+
+However there're a lot of problems beyond.
+
+a. different classLoader.
+The same name class in your xposed module is not the same class in Firefox App, since they have different classLoader.
+
+I use `Vector` as Lsposed runtime, and as the document said
+> The `VectorModuleClassLoader` is attached exclusively to the Xposed Framework's classloader branch, preventing the target app from discovering the module via reflection or `ClassLoader.getParent()` chain-walking.
+
+so i have to manually set this xposed module's VectorModuleClassLoader's parent to target's classLoader
+
+b. proguard issue
+Firefox use proguard to optimize apk, however this cause the problem.  Proguard will remove data class's getter/setter if it think nobody use it. and make some method static if it found there's no instance related calls in the method.
+
+For example `BrowserState` has `tabs` properties in Kotlin, and in dependecy jar, it has getTabs and setTabs. However in target APK, they are gone. `tabs` is private in dependency jar, but public final in target APK.
+
+data class has `copy$default` function, in dependency jar, it has a last argument `Object obj` which isn't used anywhere. and in target APK, this argument is removed. This make call `copy` (which will call `copy$default` underingly) in xposed side failed due to missing one last argument.
+
+So you must call `copy$default` by yourself, which is a nightmare, since it's hard to call. You must calculate the count of mask (it depends on fields of the object, not the count of arguments of `copy$default`), and set their bits to all 1, which makes the arguments in `copy$default` won't override the value from the object to be copied passed in the first argument.
+
+So this make the method signature differing between dependencies jar and target apk.
+
