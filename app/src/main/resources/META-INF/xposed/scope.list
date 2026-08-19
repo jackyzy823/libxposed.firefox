@@ -1,6 +1,6 @@
 org.mozilla.fenix
-org.mozilla.fenix.debug
 org.mozilla.firefox
 org.mozilla.firefox_beta
 org.mozilla.fennec
-
+# disabled for debug build, due to different method signature
+#org.mozilla.fenix.debug
