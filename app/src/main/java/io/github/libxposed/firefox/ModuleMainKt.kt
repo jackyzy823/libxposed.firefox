@@ -13,7 +13,14 @@ import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 import io.github.libxposed.api.XposedModuleInterface.SystemServerStartingParam
 import java.io.File
-import java.lang.reflect.Modifier
+import java.io.ObjectOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.CipherOutputStream
+import javax.crypto.KeyGenerator
+import javax.crypto.spec.GCMParameterSpec
 import kotlin.reflect.jvm.javaField
 import kotlin.reflect.jvm.javaMethod
 import mozilla.components.browser.session.storage.RecoverableBrowserState
@@ -100,7 +107,7 @@ class ModuleMainKt : XposedModule() {
     // Int max is 2^32 (aka -1) which could represents for 32 fields.
     // if 32 < fields <= 64, you need two 2 to represents it. and so on.
     // Bits of mask 1: use original object's field 0: use arguments passed by copy$default
-    val marks = fieldsize / 32 +1
+    val marks = fieldSize / 32 + 1
 
     log(Log.INFO, TAG, "Calc mask: " + marks + " for: args count " + fieldSize)
 
@@ -119,6 +126,32 @@ class ModuleMainKt : XposedModule() {
     return copyMethod.invoke(null, *dummyArgs) as T
   }
 
+  // Use AES/GCM/NoPadding
+  private fun encSave(src: File, dst: File) {
+
+    val outstream = dst.outputStream()
+
+    val keygen = KeyGenerator.getInstance("AES")
+    keygen.init(256)
+    val secretkey = keygen.generateKey()
+
+    val objostream = ObjectOutputStream(outstream)
+    objostream.writeObject(secretkey)
+
+    val iv = ByteArray(12)
+    val rand = SecureRandom()
+    rand.nextBytes(iv)
+    outstream.write(iv)
+
+    // Write iv to file
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    val gcmparam = GCMParameterSpec(128, iv)
+
+    cipher.init(Cipher.ENCRYPT_MODE, secretkey, gcmparam)
+    val co = CipherOutputStream(outstream, cipher)
+    Files.copy(src.toPath(), co)
+  }
+
   // TODO
   // custom define mozilla/xxx/BrowserState.java like MMRL/ APPmanager in hidden-api folder
   // with correct ie no get*Funcs , copy$default  has same signature as target
@@ -126,6 +159,13 @@ class ModuleMainKt : XposedModule() {
   // Signature of browserstat.copy$default is different in debug and release. no the last object in
   // params in release ver, but in debug ver.
   private fun onPackageReadyLinkStyle(param: PackageReadyParam) {
+    log(
+        Log.INFO,
+        TAG,
+        "Calling onPackageReadyLinkStyle",
+    )
+    val filesdir = File(param.applicationInfo.dataDir, "files")
+
     // // Reference add target's classloader's path to here
     // //
     // https://github.com/Tencent/tinker/blob/1b7ea02c239840f563ea64fb5bd286eb98d4011e/tinker-android/tinker-android-loader/src/main/java/com/tencent/tinker/loader/SystemClassLoaderAdder.java#L106
@@ -229,7 +269,6 @@ class ModuleMainKt : XposedModule() {
       //
       // val tabs = getField(state,"tabs")
       // val tabs = state::tabs.javaField!!.get(state)
-      val copyState = objCopy(state)
       val tabs = state::tabs.javaField!!.get(state) as List<TabSessionState>
 
       val privateTabs =
@@ -255,32 +294,67 @@ class ModuleMainKt : XposedModule() {
 
       //  TODO should more safer like size > 2
       if (privateTabs.size > 0) {
+        val copyState = objCopy(state)
         copyState::tabs.javaField!!.apply { isAccessible = true }.set(copyState, privateTabs)
 
         // process must exists
         // TODO make filename const
         //
-        // TODO 
-        // 1. If current one exists -> 
+        // TODO
+        // 1. If current one exists ->
         //    1.1 move it to backup one
         //    1.1 create an encryped copy of backup in ~/Downloads
         // 2. save to current and create an encrypted copy of current in ~/Downlaods
         // save to application/files/ path
         //
         // and then make a encrypted copy in ~/Downloads/ folder
+        val cur = File(filesdir, "mozilla_components_session_storage_private-${process}.txt")
+        if (cur.exists()) {
+          try {
+            val bak = File(filesdir, "mozilla_components_session_storage_private-${process}.bak")
+            Files.copy(
+                cur.toPath(),
+                bak.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+
+            val encbak =
+                File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    "mozilla_components_session_storage_private-${process}.bak.enc",
+                )
+            // write bak to downloads/encbak
+            encSave(bak, encbak)
+          } catch (e: Throwable) {
+            log(Log.INFO, TAG, "Backup or encrypt file failed", e)
+          }
+        }
         val dst =
             AtomicFile(
                 File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    filesdir,
                     "mozilla_components_session_storage_private-${process}.txt",
                 )
             )
         //
         //
         // write is static in fenix.apk , but non-static in api.jar and source code ....
-        val status = BrowserStateWriter::write.javaMethod!!.invoke(null, copyState, dst)
+        val status = BrowserStateWriter::write.javaMethod!!.invoke(null, copyState, dst) as Boolean
         // TODO enc? write to /data/files and then encrypt to downloads?
+        if (status) {
+          try {
+            val enccur =
+                File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    "mozilla_components_session_storage_private-${process}.enc",
+                )
+            encSave(cur, enccur)
+          } catch (e: Throwable) {
 
+            log(Log.INFO, TAG, "Enc file failed", e)
+          }
+          // TODO write to downloads enc
+        }
       }
 
       // if (privateTabs.size >= 1) {
@@ -338,11 +412,12 @@ class ModuleMainKt : XposedModule() {
       // result could be null (since state file not exists)
       var result = chain.proceed()
 
-      val f =
-          File(
-              Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-              "mozilla_components_session_storage_private-${process}.txt",
-          )
+      // val f =
+      //     File(
+      //         Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+      //         "mozilla_components_session_storage_private-${process}.txt",
+      //     )
+      val f = File(filesdir, "mozilla_components_session_storage_private-${process}.txt")
       if (f.exists()) {
         log(Log.INFO, TAG, "StateReader custom")
         val src = AtomicFile(f)
@@ -397,55 +472,61 @@ class ModuleMainKt : XposedModule() {
     }
   }
 
-  private fun reflectCopy(obj: Any): Any {
-    val srcClass = obj.javaClass
-    log(Log.INFO, TAG, "Reflect copy a class: " + srcClass)
-    srcClass.getDeclaredConstructors().forEach {
-      log(Log.INFO, TAG, "Reflect copy a constructor: " + it)
-    }
-    val con = srcClass.getDeclaredConstructors()[1].apply { isAccessible = true }
-
-    log(Log.INFO, TAG, "Reflect copy a selected constructor:" + con)
-
-    val paramTypes = con.parameterTypes
-    val dummyArgs = Array(paramTypes.size) { i -> getDefaultValue(paramTypes[i]) }
-
-    log(Log.INFO, TAG, "Reflect copy a class constructor args:" + dummyArgs)
-
-    dummyArgs.forEach {
-      log(Log.INFO, TAG, "Reflect copy a class constructor args each:" + it)
-    }
-    val target = con.newInstance(*dummyArgs)
-
-    // var currentClass: Class<*>? = srcClass
-    var currentClass = srcClass
-    while (
-        currentClass != null &&
-            currentClass != Any::class.java &&
-            currentClass != java.lang.Object::class.java
-    ) {
-      for (field in currentClass.declaredFields) {
-        // Ignore static and final (val) fields
-        if (Modifier.isStatic(field.modifiers) || Modifier.isTransient(field.modifiers)) {
-          continue
-        }
-        try {
-          field.isAccessible = true
-          // Read from source and write to target
-          val value = field.get(obj)
-          field.set(target, value)
-        } catch (e: Exception) {
-          // Handle or log fields that cannot be accessed due to JVM security modules
-        }
-      }
-      // Move up to include parent class fields if inheritance is used
-      currentClass = currentClass.superclass
-    }
-
-    return target
-  }
+  // private fun reflectCopy(obj: Any): Any {
+  //   val srcClass = obj.javaClass
+  //   log(Log.INFO, TAG, "Reflect copy a class: " + srcClass)
+  //   srcClass.getDeclaredConstructors().forEach {
+  //     log(Log.INFO, TAG, "Reflect copy a constructor: " + it)
+  //   }
+  //   val con = srcClass.getDeclaredConstructors()[1].apply { isAccessible = true }
+  //
+  //   log(Log.INFO, TAG, "Reflect copy a selected constructor:" + con)
+  //
+  //   val paramTypes = con.parameterTypes
+  //   val dummyArgs = Array(paramTypes.size) { i -> getDefaultValue(paramTypes[i]) }
+  //
+  //   log(Log.INFO, TAG, "Reflect copy a class constructor args:" + dummyArgs)
+  //
+  //   dummyArgs.forEach {
+  //     log(Log.INFO, TAG, "Reflect copy a class constructor args each:" + it)
+  //   }
+  //   val target = con.newInstance(*dummyArgs)
+  //
+  //   // var currentClass: Class<*>? = srcClass
+  //   var currentClass = srcClass
+  //   while (
+  //       currentClass != null &&
+  //           currentClass != Any::class.java &&
+  //           currentClass != java.lang.Object::class.java
+  //   ) {
+  //     for (field in currentClass.declaredFields) {
+  //       // Ignore static and final (val) fields
+  //       if (Modifier.isStatic(field.modifiers) || Modifier.isTransient(field.modifiers)) {
+  //         continue
+  //       }
+  //       try {
+  //         field.isAccessible = true
+  //         // Read from source and write to target
+  //         val value = field.get(obj)
+  //         field.set(target, value)
+  //       } catch (e: Exception) {
+  //         // Handle or log fields that cannot be accessed due to JVM security modules
+  //       }
+  //     }
+  //     // Move up to include parent class fields if inheritance is used
+  //     currentClass = currentClass.superclass
+  //   }
+  //
+  //   return target
+  // }
 
   private fun onPackageReadyReflectStyle(param: PackageReadyParam) {
+    log(
+        Log.INFO,
+        TAG,
+        "Calling onPackageReadyReflectStyle",
+    )
+    val filesdir = File(param.applicationInfo.dataDir, "files")
     // Reflect style
     val sessionStorageClass =
         Class.forName(
@@ -470,7 +551,7 @@ class ModuleMainKt : XposedModule() {
             false,
             param.classLoader,
         )
-    val tabSessionStateContentStateFiled =
+    val tabSessionStateContentStateField =
         tabSessionStateClass.getDeclaredField("content").apply { isAccessible = true }
 
     var contentStateClass =
@@ -489,14 +570,26 @@ class ModuleMainKt : XposedModule() {
     // param.classLoader.loadClass("mozilla.components.browser.state.state.BrowserState");
     val saveMethod = sessionStorageClass.getDeclaredMethod("save", browserStateClass)
 
-    contentStateClass.getDeclaredMethods().forEach {
-      log(Log.INFO, TAG, "it " + it)
-    }
+    val browserStateWriterClass =
+        Class.forName(
+            "mozilla.components.browser.session.storage.serialize.BrowserStateWriter",
+            false,
+            param.classLoader,
+        )
 
-    val contentStateCopy =
-        contentStateClass.getDeclaredMethods().filter { it.name == "copy\$default" }.first()
-    val tabSessionStateCopy =
-        tabSessionStateClass.getDeclaredMethods().filter { it.name == "copy\$default" }.first()
+    // is AtomicFile from here the same as target one?
+    // Yes since AtomicFile's classloader is not from fenix, module and fenix share same classloader
+    // of atomicfile
+    val browserStateWriterWriteMethod =
+        browserStateWriterClass.getDeclaredMethod(
+            "write",
+            browserStateClass,
+            AtomicFile::class.java,
+        )
+
+    // val atomicFileClass = Class.forName("android.util.AtomicFile", false, param.classLoader)
+    // val browserStateWriterWriteMethod =
+    //     browserStateWriterClass.getDeclaredMethod("write", browserStateClass, atomicFileClass)
 
     hook(saveMethod).intercept { chain ->
       log(Log.INFO, TAG, "call in " + process)
@@ -508,35 +601,42 @@ class ModuleMainKt : XposedModule() {
       )
       // try {
       // List<TabSessionState>
-      var tabs = browserStateTabsField.get(chain.args[0]) as List<*>
-      var tabsfilter = tabs.filterNot {
-        val content = tabSessionStateContentStateFiled.get(it)
-        val private = contentStatePrivateField.getBoolean(content)
-        val url = contentStateUrlField.get(content) as String
-        url == "about:crashparent" || private == false
+      val state = chain.args[0]
+      var tabs = browserStateTabsField.get(state) as List<*>
+      var privateTabs =
+          tabs
+              .filterNot {
+                val content = tabSessionStateContentStateField.get(it)
+                val private = contentStatePrivateField.getBoolean(content)
+                val url = contentStateUrlField.get(content) as String
+                url == "about:crashparent" || private == false
+              }
+              .map {
+                val content = tabSessionStateContentStateField.get(it!!)
+                val copyContent = objCopy(content)
+                contentStatePrivateField.setBoolean(copyContent, false)
+                val copyTab = objCopy(it!!)
+                tabSessionStateContentStateField.set(copyTab, copyContent)
+                copyTab
+              }
+
+      if (privateTabs.size > 0) {
+        val copyState = objCopy(state)
+        browserStateTabsField.set(copyState, privateTabs)
+
+        // follow the setp in linkage mode, maybe make it a seperate function
+        val cur = File(filesdir, "mozilla_components_session_storage_private-${process}.txt")
+        val dst =
+            AtomicFile(
+                File(
+                    filesdir,
+                    "mozilla_components_session_storage_private-${process}.txt",
+                )
+            )
+
+        val status = browserStateWriterWriteMethod.invoke(null, copyState, dst) as Boolean
       }
-      log(Log.INFO, TAG, "tabfilter " + tabsfilter)
 
-      // tabsfilter.forEach {
-      //         val content = tabSessionStateContentStateFiled.get(it)
-      //         contentStatePrivateField.setBoolean(content, false)
-      // }
-      // log(Log.INFO, TAG, "tabfilter modified" + tabsfilter)
-
-      if (tabsfilter.size >= 1) {
-        //     log(Log.INFO, TAG, "tabfilter >1")
-        val tab = tabsfilter[0]
-        val content = tabSessionStateContentStateFiled.get(tab)
-        val content1 = reflectCopy(content)
-        contentStatePrivateField.setBoolean(content1, false)
-
-        //     contentStateCopy.invoke(null, content,
-      }
-
-      // }
-      // catch(e: Throwable) {
-      //     log(Log.INFO, TAG, "force convert to bs failed"+e)
-      // }
       val result = chain.proceed()
       log(
           Log.INFO,
@@ -546,6 +646,111 @@ class ModuleMainKt : XposedModule() {
               " and current args: " +
               browserStateTabsField.get(chain.args[0]),
       )
+      result
+    }
+
+    val browserStateReaderClass =
+        Class.forName(
+            "mozilla.components.browser.session.storage.serialize.BrowserStateReader",
+            false,
+            param.classLoader,
+        )
+    val engineClass =
+        Class.forName("mozilla.components.concept.engine.Engine", false, param.classLoader)
+    val lambdaClass =
+        Class.forName(
+            "mozilla.components.browser.session.storage.SessionStorage\$\$ExternalSyntheticLambda0",
+            false,
+            param.classLoader,
+        )
+
+    val readMethod =
+        browserStateReaderClass.getDeclaredMethod(
+            "read",
+            engineClass,
+            AtomicFile::class.java,
+            lambdaClass,
+        )
+    // val readMethod =
+    //     browserStateReaderClass.getDeclaredMethod("read", engineClass, atomicFileClass,
+    // lambdaClass)
+
+    val recoverableBrowserStateClass =
+        Class.forName(
+            "mozilla.components.browser.session.storage.RecoverableBrowserState",
+            false,
+            param.classLoader,
+        )
+
+    val recoverableBrowserStateClassTabsField =
+        recoverableBrowserStateClass.getDeclaredField("tabs").apply { isAccessible = true }
+
+    val recoverableTabClass =
+        Class.forName(
+            "mozilla.components.browser.state.state.recover.RecoverableTab",
+            false,
+            param.classLoader,
+        )
+
+    val recoverableTabClassStateField =
+        recoverableTabClass.getDeclaredField("state").apply { isAccessible = true }
+
+    val tabStateClass =
+        Class.forName(
+            "mozilla.components.browser.state.state.recover.TabState",
+            false,
+            param.classLoader,
+        )
+
+    val tabStateClassPrivateField =
+        tabStateClass.getDeclaredField("private").apply { isAccessible = true }
+
+    hook(readMethod).intercept { chain ->
+      val engine = chain.args[0]
+      val callback = chain.args[2]
+
+      // result could be null (since state file not exists)
+      var result = chain.proceed()
+      // val f =
+      //     File(
+      //         Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+      //         "mozilla_components_session_storage_private-${process}.txt",
+      //     )
+      val f = File(filesdir, "mozilla_components_session_storage_private-${process}.txt")
+      if (f.exists()) {
+        log(Log.INFO, TAG, "StateReader custom file" + f)
+        val src = AtomicFile(f)
+        // if file exits call readmethod again
+        // re-entry issue!!!!
+        val res =
+            getInvoker(readMethod).setType(Invoker.Type.ORIGIN).invoke(null, engine, src, callback)
+        log(Log.INFO, TAG, "StateReader custom result" + res)
+        // make res (RecoverableBrowserState -> tab .private to true)
+        // merge result and res and let  store.dispatch
+        //
+        //
+        // TODO tabparition
+        val privateTabs =
+            (recoverableBrowserStateClassTabsField.get(res) as List<*>).apply {
+              forEach { it ->
+                val state = recoverableTabClassStateField.get(it)
+                tabStateClassPrivateField.setBoolean(state, true)
+              }
+            }
+
+        if (result != null) {
+          log(Log.INFO, TAG, "StateReader custom merge result?")
+          val originalTabs = recoverableBrowserStateClassTabsField.get(result) as List<*>
+          val joinTabs = originalTabs + privateTabs
+
+          recoverableBrowserStateClassTabsField.set(result, joinTabs)
+          log(Log.INFO, TAG, "StateReader custom merge result?" + result)
+        } else {
+          result = res
+        }
+      } else {
+        log(Log.INFO, TAG, "StateReader custom file not exists")
+      }
       result
     }
   }
@@ -568,8 +773,8 @@ class ModuleMainKt : XposedModule() {
       log(Log.INFO, TAG, "isFirstPackage, so continue")
     }
 
-    onPackageReadyLinkStyle(param)
-    // onPackageReadyReflectStyle(param)
+    // onPackageReadyLinkStyle(param)
+    onPackageReadyReflectStyle(param)
     return
 
     /*

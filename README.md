@@ -24,6 +24,7 @@ I use `Vector` as Lsposed runtime, and as the document said
 so i have to manually set this xposed module's VectorModuleClassLoader's parent to target's classLoader
 
 b. proguard issue
+(see guardsqure.com proguard manul configuration optimizations -> class/marking/final method/marking/static field/generalization/class and etc)
 Firefox use proguard to optimize apk, however this cause the problem.  Proguard will remove data class's getter/setter if it think nobody use it. and make some method static if it found there's no instance related calls in the method.
 
 For example `BrowserState` has `tabs` properties in Kotlin, and in dependecy jar, it has getTabs and setTabs. However in target APK, they are gone. `tabs` is private in dependency jar, but public final in target APK.
@@ -34,3 +35,14 @@ So you must call `copy$default` by yourself, which is a nightmare, since it's ha
 
 So this make the method signature differing between dependencies jar and target apk.
 
+
+
+TODO
+1. don't delete private thumbnail when restart?
+2. Replace infinite mark for >=100 tabs
+3. Write to context.getFiledir (how to get context? xposedbridge use internal api activitythread )
+4. save selectedid ? and restore ?
+5. sign with a constant key , ie https://download.dcloud.net.cn/keystore/Test.keystore
+
+It requires root to copy private_state_file from Downloads to app filesdir, so the file will became root-owned in filesdir. And Firefox can't read files owned by root and thus restore failed.
+The best way is to create txt by opening one private tab (then it will save to filesdir with correct permission). then you can `cat ~/Download/to_replace.txt > filesdir/to_be_replaced.txt`
