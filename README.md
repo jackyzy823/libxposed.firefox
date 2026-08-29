@@ -43,6 +43,7 @@ TODO
 3. Write to context.getFiledir (how to get context? xposedbridge use internal api activitythread )
 4. save selectedid ? and restore ?
 5. sign with a constant key , ie https://download.dcloud.net.cn/keystore/Test.keystore
+6. Try {} catch before chain.proceed to prevent affecting normal functionality
 
 It requires root to copy private_state_file from Downloads to app filesdir, so the file will became root-owned in filesdir. And Firefox can't read files owned by root and thus restore failed.
 The best way is to create txt by opening one private tab (then it will save to filesdir with correct permission). then you can `cat ~/Download/to_replace.txt > filesdir/to_be_replaced.txt`

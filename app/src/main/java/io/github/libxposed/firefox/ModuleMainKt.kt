@@ -13,7 +13,6 @@ import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 import io.github.libxposed.api.XposedModuleInterface.SystemServerStartingParam
 import java.io.File
-import java.io.ObjectOutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.SecureRandom
@@ -127,6 +126,19 @@ class ModuleMainKt : XposedModule() {
   }
 
   // Use AES/GCM/NoPadding
+  // key 32byte | nonce  12byte |cipher |mac 16bytes
+  /*
+  *
+  from Cryptodome.Cipher import AES
+  data = open("encfile",'rb').read()
+  key = data[:32]
+  nonce = data[32:32+12]
+  ciphertext = data[32+12:-AES.block_size]
+  mac = data[-AES.block_size:]
+  gcm = AES.new(key, AES.MODE_GCM, nonce=nonce)
+  res = gcm.decrypt_and_verify(ciphertext, mac)
+  *
+  * */
   private fun encSave(src: File, dst: File) {
 
     val outstream = dst.outputStream()
@@ -135,21 +147,21 @@ class ModuleMainKt : XposedModule() {
     keygen.init(256)
     val secretkey = keygen.generateKey()
 
-    val objostream = ObjectOutputStream(outstream)
-    objostream.writeObject(secretkey)
+    outstream.write(secretkey.getEncoded())
 
     val iv = ByteArray(12)
     val rand = SecureRandom()
     rand.nextBytes(iv)
     outstream.write(iv)
 
-    // Write iv to file
     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
     val gcmparam = GCMParameterSpec(128, iv)
 
     cipher.init(Cipher.ENCRYPT_MODE, secretkey, gcmparam)
     val co = CipherOutputStream(outstream, cipher)
     Files.copy(src.toPath(), co)
+    co.close()
+    outstream.close()
   }
 
   // TODO
@@ -388,14 +400,6 @@ class ModuleMainKt : XposedModule() {
       //     log(Log.INFO, TAG, "force convert to bs failed"+e)
       // }
       val result = chain.proceed()
-      log(
-          Log.INFO,
-          TAG,
-          "After mozilla.components.browser.session.storage.SessionStorage save result:" +
-              result +
-              " and current args: " +
-              chain.args[0],
-      )
       result
     }
 
@@ -446,6 +450,12 @@ class ModuleMainKt : XposedModule() {
               .javaField!!
               .apply { isAccessible = true }
               .set(result, joinTabs)
+
+          RecoverableBrowserState::selectedTabId
+              .javaField!!
+              .apply { isAccessible = true }
+              .set(result, RecoverableBrowserState::selectedTabId.javaField!!.get(result))
+
           log(Log.INFO, TAG, "StateReader custom merge result?" + result)
         } else {
           result = res
@@ -626,6 +636,26 @@ class ModuleMainKt : XposedModule() {
 
         // follow the setp in linkage mode, maybe make it a seperate function
         val cur = File(filesdir, "mozilla_components_session_storage_private-${process}.txt")
+        if (cur.exists()) {
+          try {
+            val bak = File(filesdir, "mozilla_components_session_storage_private-${process}.bak")
+            Files.copy(
+                cur.toPath(),
+                bak.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+
+            val encbak =
+                File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    "mozilla_components_session_storage_private-${process}.bak.enc",
+                )
+            // write bak to downloads/encbak
+            encSave(bak, encbak)
+          } catch (e: Throwable) {
+            log(Log.INFO, TAG, "Backup or encrypt file failed", e)
+          }
+        }
         val dst =
             AtomicFile(
                 File(
@@ -635,17 +665,24 @@ class ModuleMainKt : XposedModule() {
             )
 
         val status = browserStateWriterWriteMethod.invoke(null, copyState, dst) as Boolean
+        // TODO enc? write to /data/files and then encrypt to downloads?
+        if (status) {
+          try {
+            val enccur =
+                File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    "mozilla_components_session_storage_private-${process}.enc",
+                )
+            encSave(cur, enccur)
+          } catch (e: Throwable) {
+
+            log(Log.INFO, TAG, "Enc file failed", e)
+          }
+          // TODO write to downloads enc
+        }
       }
 
       val result = chain.proceed()
-      log(
-          Log.INFO,
-          TAG,
-          "After mozilla.components.browser.session.storage.SessionStorage save result:" +
-              result +
-              " and current args: " +
-              browserStateTabsField.get(chain.args[0]),
-      )
       result
     }
 
@@ -744,7 +781,30 @@ class ModuleMainKt : XposedModule() {
           val joinTabs = originalTabs + privateTabs
 
           recoverableBrowserStateClassTabsField.set(result, joinTabs)
-          log(Log.INFO, TAG, "StateReader custom merge result?" + result)
+          // since normal recovertabs will find selectedTab in normal tabs only, because it can read
+          // normal.json only
+          // so it coudn't find our privated selected tab definitely, so it will set to the last
+          // accessed normal tab
+          //
+          // so let's change this!
+
+          val recoverableBrowserStateClassselectedTabIdField =
+              recoverableBrowserStateClass.getDeclaredField("selectedTabId").apply {
+                isAccessible = true
+              }
+
+          // set to ours
+          recoverableBrowserStateClassselectedTabIdField.set(
+              result,
+              recoverableBrowserStateClassselectedTabIdField.get(res),
+          )
+
+          log(
+              Log.INFO,
+              TAG,
+              "StateReader custom merge result selectedTabid ?" +
+                  recoverableBrowserStateClassselectedTabIdField.get(result),
+          )
         } else {
           result = res
         }
