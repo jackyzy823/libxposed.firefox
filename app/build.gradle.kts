@@ -17,6 +17,15 @@ android {
     versionName = "1.0"
   }
 
+  signingConfigs {
+    getByName("debug") {
+      storeFile = file("Test.keystore")
+      keyAlias = "android"
+      storePassword = "123456"
+      keyPassword = "123456"
+    }
+  }
+
   buildTypes {
     // all {
     //     isMinifyEnabled = true
