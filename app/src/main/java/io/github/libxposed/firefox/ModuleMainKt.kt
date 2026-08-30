@@ -42,10 +42,9 @@ class ModuleMainKt : XposedModule() {
   override fun onModuleLoaded(param: ModuleLoadedParam) {
     log(Log.INFO, TAG, "onModuleLoaded: " + param.processName)
     process = param.processName
-    // TODO detach on :crashhelper_disable_art_image_ or org.mozilla.fenix:tab_disable_art_image_12
-    // etc....
+    // detach on :crashhelper_disable_art_image_ or org.mozilla.fenix:tab_disable_art_image_12 etc....
     if (param.processName.contains(":")) {
-      log(Log.INFO, TAG, "onModuleLoaded: detach since we don't care")
+      log(Log.INFO, TAG, "onModuleLoaded: detach for " + param.processName)
       // since libxposed 102
       detach()
     }
@@ -95,7 +94,7 @@ class ModuleMainKt : XposedModule() {
             .java
             .getDeclaredMethods()
             .filter {
-              log(Log.INFO, TAG, "finding copy method" + it)
+              // log(Log.INFO, TAG, "finding copy method" + it)
               it.name == "copy\$default"
             }
             .first()
@@ -108,7 +107,7 @@ class ModuleMainKt : XposedModule() {
     // Bits of mask 1: use original object's field 0: use arguments passed by copy$default
     val marks = fieldSize / 32 + 1
 
-    log(Log.INFO, TAG, "Calc mask: " + marks + " for: args count " + fieldSize)
+    // log(Log.INFO, TAG, "Calc mask: " + marks + " for: args count " + fieldSize)
 
     val dummyArgs =
         Array(paramTypes.size) { i ->
@@ -259,13 +258,6 @@ class ModuleMainKt : XposedModule() {
 
     // val exampleConstructor = exampleClass.getDeclaredConstructor()
     hook(saveMethod).intercept { chain ->
-      log(Log.INFO, TAG, "call in " + process)
-      // log(Log.INFO, TAG, "print call stack" , Throwable("Hit call stack"));
-      log(
-          Log.INFO,
-          TAG,
-          "Before mozilla.components.browser.session.storage.SessionStorage save parm:",
-      )
       // try {
       // List<TabSessionState>
       val ctx =
@@ -408,7 +400,6 @@ class ModuleMainKt : XposedModule() {
     val readMethod =
         BrowserStateReader::class.java.getDeclaredMethods().filter { it.name == "read" }.first()
     hook(readMethod).intercept { chain ->
-      log(Log.INFO, TAG, "StateReader call")
       // get engine , __ , callbackfunc
       val engine = chain.args[0]
       val callback = chain.args[2]
@@ -423,7 +414,6 @@ class ModuleMainKt : XposedModule() {
       //     )
       val f = File(filesdir, "mozilla_components_session_storage_private-${process}.txt")
       if (f.exists()) {
-        log(Log.INFO, TAG, "StateReader custom")
         val src = AtomicFile(f)
         // if file exits call readmethod again
         // re-entry issue!!!!
@@ -443,7 +433,6 @@ class ModuleMainKt : XposedModule() {
             }
         // fix it!
         if (result != null) {
-          log(Log.INFO, TAG, "StateReader custom merge result?")
           val originalTabs = RecoverableBrowserState::tabs.javaField!!.get(result) as List<*>
           val joinTabs = originalTabs + privateTabs
           RecoverableBrowserState::tabs
@@ -456,7 +445,6 @@ class ModuleMainKt : XposedModule() {
               .apply { isAccessible = true }
               .set(result, RecoverableBrowserState::selectedTabId.javaField!!.get(result))
 
-          log(Log.INFO, TAG, "StateReader custom merge result?" + result)
         } else {
           result = res
         }
@@ -602,13 +590,6 @@ class ModuleMainKt : XposedModule() {
     //     browserStateWriterClass.getDeclaredMethod("write", browserStateClass, atomicFileClass)
 
     hook(saveMethod).intercept { chain ->
-      log(Log.INFO, TAG, "call in " + process)
-      // log(Log.INFO, TAG, "print call stack" , Throwable("Hit call stack"));
-      log(
-          Log.INFO,
-          TAG,
-          "Before mozilla.components.browser.session.storage.SessionStorage save parm:",
-      )
       // try {
       // List<TabSessionState>
       val state = chain.args[0]
@@ -755,13 +736,11 @@ class ModuleMainKt : XposedModule() {
       //     )
       val f = File(filesdir, "mozilla_components_session_storage_private-${process}.txt")
       if (f.exists()) {
-        log(Log.INFO, TAG, "StateReader custom file" + f)
         val src = AtomicFile(f)
         // if file exits call readmethod again
         // re-entry issue!!!!
         val res =
             getInvoker(readMethod).setType(Invoker.Type.ORIGIN).invoke(null, engine, src, callback)
-        log(Log.INFO, TAG, "StateReader custom result" + res)
         // make res (RecoverableBrowserState -> tab .private to true)
         // merge result and res and let  store.dispatch
         //
@@ -776,7 +755,6 @@ class ModuleMainKt : XposedModule() {
             }
 
         if (result != null) {
-          log(Log.INFO, TAG, "StateReader custom merge result?")
           val originalTabs = recoverableBrowserStateClassTabsField.get(result) as List<*>
           val joinTabs = originalTabs + privateTabs
 
@@ -817,7 +795,6 @@ class ModuleMainKt : XposedModule() {
 
   override fun onPackageReady(param: PackageReadyParam) {
     log(Log.INFO, TAG, "onPackageReady: " + param.packageName)
-    log(Log.INFO, TAG, "call in " + process)
     log(Log.INFO, TAG, "app classloader is " + param.classLoader)
     log(Log.INFO, TAG, "self classloader is " + this.javaClass.classLoader)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
