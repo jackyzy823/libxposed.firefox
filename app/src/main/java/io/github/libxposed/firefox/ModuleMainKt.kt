@@ -42,7 +42,8 @@ class ModuleMainKt : XposedModule() {
   override fun onModuleLoaded(param: ModuleLoadedParam) {
     log(Log.INFO, TAG, "onModuleLoaded: " + param.processName)
     process = param.processName
-    // detach on :crashhelper_disable_art_image_ or org.mozilla.fenix:tab_disable_art_image_12 etc....
+    // detach on :crashhelper_disable_art_image_ or org.mozilla.fenix:tab_disable_art_image_12
+    // etc....
     if (param.processName.contains(":")) {
       log(Log.INFO, TAG, "onModuleLoaded: detach for " + param.processName)
       // since libxposed 102
@@ -444,7 +445,6 @@ class ModuleMainKt : XposedModule() {
               .javaField!!
               .apply { isAccessible = true }
               .set(result, RecoverableBrowserState::selectedTabId.javaField!!.get(result))
-
         } else {
           result = res
         }
@@ -675,20 +675,39 @@ class ModuleMainKt : XposedModule() {
         )
     val engineClass =
         Class.forName("mozilla.components.concept.engine.Engine", false, param.classLoader)
-    val lambdaClass =
-        Class.forName(
-            "mozilla.components.browser.session.storage.SessionStorage\$\$ExternalSyntheticLambda0",
-            false,
-            param.classLoader,
-        )
+    // Beta version 152.0b10 is CrashDao_Impl$$ExternalSyntheticLambda5 ??
+    // 152.0b1 ModalBottomSheetKt$$ExternalSyntheticLambda9; ??
+    // but in 151.0b10 and 153.0b1 is SessionStorage$$ExternalSyntheticLambda0 again
+    // val lambdaClass =
+    //     Class.forName(
+    //
+    // "mozilla.components.browser.session.storage.SessionStorage\$\$ExternalSyntheticLambda0",
+    //         false,
+    //         param.classLoader,
+    //     )
 
+    // use iteration filter? only match first two arguments class of "read"
+    // it looks like kotlin lambda is buggy?
     val readMethod =
-        browserStateReaderClass.getDeclaredMethod(
-            "read",
-            engineClass,
-            AtomicFile::class.java,
-            lambdaClass,
-        )
+        browserStateReaderClass
+            .getDeclaredMethods()
+            .filter {
+              it.name == "read" &&
+                  it.parameterCount == 3 &&
+                  it.parameterTypes[0] == engineClass &&
+                  it.parameterTypes[1] == AtomicFile::class.java
+            }
+            .first()
+
+    // // Original one
+    // val readMethod =
+    //     browserStateReaderClass.getDeclaredMethod(
+    //         "read",
+    //         engineClass,
+    //         AtomicFile::class.java,
+    //         lambdaClass,
+    //     )
+
     // val readMethod =
     //     browserStateReaderClass.getDeclaredMethod("read", engineClass, atomicFileClass,
     // lambdaClass)
