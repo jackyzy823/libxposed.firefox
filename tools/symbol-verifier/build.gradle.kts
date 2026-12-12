@@ -6,17 +6,30 @@ plugins {
 group = "io.github.libxposed.firefox"
 version = "1.0"
 
-val dexkitJar: String =
-    (findProperty("dexkitJar") as String?)
-        ?: System.getenv("DEXKIT_JAR")
-        ?: rootDir.resolve("../../../DexKit/dexkit/build/libs/dexkit.jar").path
+// Resolve DexKit strictly within the libxposed.firefox project tree (or explicit overrides).
+val dexkitJarFile: File =
+    (findProperty("dexkitJar") as String?)?.let { file(it) }
+        ?: System.getenv("DEXKIT_JAR")?.let { file(it) }
+        ?: listOf(
+            rootDir.resolve("build/dexkit-host/dexkit.jar"),
+            rootDir.resolve("../../DexKit/dexkit/build/libs/dexkit.jar"),
+        ).firstOrNull { it.isFile }
+        ?: rootDir.resolve("build/dexkit-host/dexkit.jar")
 
-if (!file(dexkitJar).exists()) {
+if (!dexkitJarFile.isFile) {
   throw GradleException(
-      "DexKit JVM jar not found at $dexkitJar. Run ./verify.sh to bootstrap DexKit automatically, " +
-          "or pass -PdexkitJar=/path/to/dexkit.jar."
+      "DexKit JVM jar not found at ${dexkitJarFile.path}. Run ./verify.sh to bootstrap DexKit " +
+          "into tools/symbol-verifier/build/dexkit-host, or pass -PdexkitJar=/path/to/dexkit.jar."
   )
 }
+
+val dexkitNativeDir: String =
+    System.getenv("DEXKIT_NATIVE_DIR")
+        ?: listOf(
+            rootDir.resolve("build/dexkit-host"),
+            rootDir.resolve("../../DexKit/dexkit/build/library"),
+        ).firstOrNull { it.isDirectory }?.path
+        ?: rootDir.resolve("build/dexkit-host").path
 
 sourceSets.main {
   kotlin {
@@ -28,7 +41,7 @@ sourceSets.main {
 }
 
 dependencies {
-  implementation(files(dexkitJar))
+  implementation(files(dexkitJarFile))
   implementation("com.google.flatbuffers:flatbuffers-java:23.5.26")
   implementation("com.google.code.gson:gson:2.11.0")
 }
@@ -42,5 +55,5 @@ kotlin {
 }
 
 tasks.withType<JavaExec>().configureEach {
-  systemProperty("java.library.path", System.getenv("DEXKIT_NATIVE_DIR") ?: "")
+  systemProperty("java.library.path", dexkitNativeDir)
 }

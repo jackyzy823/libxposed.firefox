@@ -32,12 +32,26 @@ used by the Android module (no duplicated query logic) and runs it on the host J
 ## Requirements
 
 - JDK 21+ (`java` in `PATH`) and POSIX `sh`
-- `DEXKIT_JAR` + `DEXKIT_NATIVE_DIR` pointing to a host-built DexKit 2.x (`:dexkit:jar`), or an
-  existing checkout at `../DexKit` (relative to the workspace).
+- `DEXKIT_JAR` + `DEXKIT_NATIVE_DIR` pointing to a host-built DexKit 2.x (`:dexkit:jar`), or a
+  prebuilt copy inside the `libxposed.firefox` project tree.
+
+All paths are resolved relative to the `libxposed.firefox` project root (no parent-workspace
+assumptions). `verify.sh` looks for DexKit in this order:
+
+1. Explicit `DEXKIT_JAR` / `DEXKIT_NATIVE_DIR` environment overrides (authoritative: setting only
+   `DEXKIT_JAR` also checks its directory and sibling `../library/` for `libdexkit.so`; setting
+   only `DEXKIT_NATIVE_DIR` expects `dexkit.jar` inside it).
+2. `tools/symbol-verifier/build/dexkit-host/` (previously bootstrapped copy).
+3. `DexKit/dexkit/build/` inside the `libxposed.firefox` project root (optional local checkout,
+   gitignored).
+
+`JAVA_HOME` is derived automatically from `java` on `PATH` (or `/usr/libexec/java_home` on macOS)
+when unset, so CMake's `FindJNI` can locate `jni.h`.
 
 If DexKit is not already built, `verify.sh` runs a preflight check before cloning/building into
-`build/dexkit-host` and reports anything missing **without installing or downloading packages**:
+`tools/symbol-verifier/build/dexkit-host` and reports anything missing **without installing or downloading packages**:
 
+- JDK development headers (`jni.h`; set `JAVA_HOME` to a full JDK 21+ if missing)
 - `git` (only if DexKit has not been cloned yet)
 - `cmake`
 - `ninja` (DexKit's CMake build uses the Ninja generator)

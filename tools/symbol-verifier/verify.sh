@@ -6,8 +6,9 @@
 set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+# Treat the libxposed.firefox repository as the project root; never look outside it.
 PROJECT_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
-WORKSPACE_ROOT=$(CDPATH= cd -- "$PROJECT_ROOT/.." && pwd)
+BOOTSTRAP_DIR="$SCRIPT_DIR/build/dexkit-host"
 
 case "$(uname -s)" in
   Darwin*) LIB_NAME="libdexkit.dylib" ;;
@@ -19,17 +20,57 @@ if ! command -v java >/dev/null 2>&1; then
   exit 1
 fi
 
+# Derive JAVA_HOME when unset so CMake's FindJNI can locate jni.h during DexKit builds.
+if [ -z "${JAVA_HOME:-}" ]; then
+  if [ "$(uname -s)" = "Darwin" ] && [ -x /usr/libexec/java_home ]; then
+    JAVA_HOME=$(/usr/libexec/java_home 2>/dev/null || true)
+  else
+    resolved_java=$(readlink -f "$(command -v java)" 2>/dev/null || command -v java)
+    JAVA_HOME=$(CDPATH= cd -- "$(dirname -- "$resolved_java")/.." && pwd)
+  fi
+  export JAVA_HOME
+fi
+
 DEXKIT_JAR=${DEXKIT_JAR:-""}
 DEXKIT_NATIVE_DIR=${DEXKIT_NATIVE_DIR:-""}
 
-if [ -z "$DEXKIT_JAR" ] || [ -z "$DEXKIT_NATIVE_DIR" ]; then
-  for candidate in "$WORKSPACE_ROOT/DexKit" "$PROJECT_ROOT/DexKit" "$HOME/DexKit"; do
-    if [ -f "$candidate/dexkit/build/libs/dexkit.jar" ] && [ -f "$candidate/dexkit/build/library/$LIB_NAME" ]; then
-      DEXKIT_JAR="$candidate/dexkit/build/libs/dexkit.jar"
-      DEXKIT_NATIVE_DIR="$candidate/dexkit/build/library"
-      break
-    fi
-  done
+if [ -n "$DEXKIT_JAR" ]; then
+  # Explicit DEXKIT_JAR override: never discard it in favor of cloning.
+  if [ ! -f "$DEXKIT_JAR" ]; then
+    echo "ERROR: DEXKIT_JAR points to a missing file: $DEXKIT_JAR" >&2
+    exit 1
+  fi
+  if [ -z "$DEXKIT_NATIVE_DIR" ]; then
+    jar_dir=$(CDPATH= cd -- "$(dirname -- "$DEXKIT_JAR")" && pwd)
+    for candidate in "$jar_dir" "$jar_dir/../library" "$BOOTSTRAP_DIR" "$PROJECT_ROOT/DexKit/dexkit/build/library"; do
+      if [ -f "$candidate/$LIB_NAME" ]; then
+        DEXKIT_NATIVE_DIR=$(CDPATH= cd -- "$candidate" && pwd)
+        break
+      fi
+    done
+  fi
+  if [ -z "$DEXKIT_NATIVE_DIR" ] || [ ! -f "$DEXKIT_NATIVE_DIR/$LIB_NAME" ]; then
+    echo "ERROR: Could not find $LIB_NAME for DEXKIT_JAR=$DEXKIT_JAR." >&2
+    echo "Please also set DEXKIT_NATIVE_DIR to the directory containing $LIB_NAME." >&2
+    exit 1
+  fi
+elif [ -n "$DEXKIT_NATIVE_DIR" ]; then
+  if [ -f "$DEXKIT_NATIVE_DIR/dexkit.jar" ]; then
+    DEXKIT_JAR="$DEXKIT_NATIVE_DIR/dexkit.jar"
+  else
+    echo "ERROR: DEXKIT_NATIVE_DIR is set but $DEXKIT_NATIVE_DIR/dexkit.jar does not exist." >&2
+    echo "Please also set DEXKIT_JAR to the path of dexkit.jar." >&2
+    exit 1
+  fi
+# Otherwise resolve DexKit strictly within the libxposed.firefox project tree:
+#   1. Previously bootstrapped copy in tools/symbol-verifier/build/dexkit-host
+#   2. Optional DexKit checkout inside libxposed.firefox/DexKit
+elif [ -f "$BOOTSTRAP_DIR/dexkit.jar" ] && [ -f "$BOOTSTRAP_DIR/$LIB_NAME" ]; then
+  DEXKIT_JAR="$BOOTSTRAP_DIR/dexkit.jar"
+  DEXKIT_NATIVE_DIR="$BOOTSTRAP_DIR"
+elif [ -f "$PROJECT_ROOT/DexKit/dexkit/build/libs/dexkit.jar" ] && [ -f "$PROJECT_ROOT/DexKit/dexkit/build/library/$LIB_NAME" ]; then
+  DEXKIT_JAR="$PROJECT_ROOT/DexKit/dexkit/build/libs/dexkit.jar"
+  DEXKIT_NATIVE_DIR="$PROJECT_ROOT/DexKit/dexkit/build/library"
 fi
 
 # Check host build prerequisites only when DexKit is not already built. Never install anything
@@ -38,6 +79,9 @@ check_host_build_deps() {
   src_dir=$1
   missing=""
 
+  if [ -z "${JAVA_HOME:-}" ] || [ ! -f "$JAVA_HOME/include/jni.h" ]; then
+    missing="$missing jdk-headers"
+  fi
   if [ ! -d "$src_dir/.git" ] && ! command -v git >/dev/null 2>&1; then
     missing="$missing git"
   fi
@@ -76,6 +120,7 @@ check_host_build_deps() {
   echo "ERROR: Missing dependencies required to build DexKit on the host:" >&2
   for dep in $missing; do
     case "$dep" in
+      jdk-headers) echo "  - JDK development headers (jni.h, required by CMake FindJNI; point JAVA_HOME to a full JDK 21+)" >&2 ;;
       git) echo "  - git (to clone LuckyPray/DexKit)" >&2 ;;
       cmake) echo "  - cmake (DexKit native build generator)" >&2 ;;
       ninja) echo "  - ninja (DexKit's CMake build uses the Ninja generator)" >&2 ;;
@@ -85,9 +130,10 @@ check_host_build_deps() {
     esac
   done
 
-  need_git=0; need_cmake=0; need_ninja=0; need_cxx=0; need_zlib=0
+  need_jdk=0; need_git=0; need_cmake=0; need_ninja=0; need_cxx=0; need_zlib=0
   for dep in $missing; do
     case "$dep" in
+      jdk-headers) need_jdk=1 ;;
       git) need_git=1 ;;
       cmake) need_cmake=1 ;;
       ninja) need_ninja=1 ;;
@@ -96,9 +142,10 @@ check_host_build_deps() {
     esac
   done
 
-  if [ $((need_git + need_cmake + need_ninja + need_cxx + need_zlib)) -gt 0 ]; then
+  if [ $((need_jdk + need_git + need_cmake + need_ninja + need_cxx + need_zlib)) -gt 0 ]; then
     pkgs=""
     if [ "$(uname -s)" = "Darwin" ]; then
+      [ "$need_jdk" -eq 1 ] && pkgs="$pkgs openjdk@21"
       [ "$need_git" -eq 1 ] && pkgs="$pkgs git"
       [ "$need_cmake" -eq 1 ] && pkgs="$pkgs cmake"
       [ "$need_ninja" -eq 1 ] && pkgs="$pkgs ninja"
@@ -110,6 +157,13 @@ check_host_build_deps() {
         echo "  xcode-select --install   # alternatively provides clang++ and zlib headers" >&2
       fi
     else
+      if [ "$need_jdk" -eq 1 ]; then
+        if [ -f /etc/alpine-release ]; then pkgs="$pkgs openjdk21"
+        elif command -v apt-get >/dev/null 2>&1; then pkgs="$pkgs openjdk-21-jdk"
+        elif command -v pacman >/dev/null 2>&1; then pkgs="$pkgs jdk21-openjdk"
+        else pkgs="$pkgs java-21-openjdk-devel"
+        fi
+      fi
       [ "$need_git" -eq 1 ] && pkgs="$pkgs git"
       [ "$need_cmake" -eq 1 ] && pkgs="$pkgs cmake"
       if [ "$need_ninja" -eq 1 ]; then
@@ -150,7 +204,6 @@ check_host_build_deps() {
 }
 
 if [ -z "$DEXKIT_JAR" ] || [ ! -f "$DEXKIT_JAR" ] || [ -z "$DEXKIT_NATIVE_DIR" ] || [ ! -f "$DEXKIT_NATIVE_DIR/$LIB_NAME" ]; then
-  BOOTSTRAP_DIR="$SCRIPT_DIR/build/dexkit-host"
   SRC_DIR="$BOOTSTRAP_DIR/src"
   check_host_build_deps "$SRC_DIR"
 
