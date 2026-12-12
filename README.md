@@ -47,3 +47,17 @@ TODO
 
 It requires root to copy private_state_file from Downloads to app filesdir, so the file will became root-owned in filesdir. And Firefox can't read files owned by root and thus restore failed.
 The best way is to create txt by opening one private tab (then it will save to filesdir with correct permission). then you can `cat ~/Download/to_replace.txt > filesdir/to_be_replaced.txt`
+
+## Fenix 162+ obfuscation
+
+Starting with Fenix 162, `mozilla.components.*` class/method/field names are obfuscated by R8 in
+release, beta, and nightly builds. At runtime `FenixSymbolResolver` probes canonical class names on
+the target package's `ClassLoader` (never version codes): non-obfuscated builds (debug, F-Droid,
+<162) resolve directly by name, while obfuscated builds resolve via DexKit using
+`FenixDexQueries.kt` (string literals, structural types, and primary-constructor field order).
+If the write path cannot be resolved in an obfuscated build, private-tab restoration is disabled so
+the restored private tab count stays 0 instead of silently losing newly opened tabs.
+
+To verify symbol resolution against a new Firefox Android release on a host machine (using
+Taskcluster's R8 `mapping.txt` as ground truth, matched by `r8.pg_map_hash`), see
+[`tools/symbol-verifier/`](tools/symbol-verifier/README.md).
