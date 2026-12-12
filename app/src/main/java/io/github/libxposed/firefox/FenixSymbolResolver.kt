@@ -429,15 +429,42 @@ class FenixSymbolResolver(
                     writerState.readFieldsOf(tss).filter { it.typeName == cs.name },
                     "TabSessionState.content",
                 )!!
-            val csPrivateFd =
+            // Kotlin data class primary constructors assign this.f0 = p0, this.f1 = p1, ... in
+            // declaration order. For ContentState, constructor param 0 is url and param 1 is
+            // private. Cross-check with BrowserStateWriterKt.state / .tab field reads.
+            val csCtorWrites = primaryConstructorWrites(cs)
+            val csPrivateFromWriter =
                 uniqueOrNull(
                     writerState.readFieldsOf(cs).filter { it.typeName == "boolean" },
                     "ContentState.private",
                 )!!
-            // BrowserStateWriterKt.tab writes "url" first among ContentState String fields.
-            val csUrlFd =
+            val csPrivateFd =
+                csCtorWrites
+                    .firstOrNull { it.typeName == "boolean" }
+                    ?.also {
+                      if (it.name != csPrivateFromWriter.name) {
+                        log(
+                            Log.WARN,
+                            "ContentState.private mismatch: ctor=${it.name} writer=${csPrivateFromWriter.name}",
+                        )
+                      }
+                    } ?: csPrivateFromWriter
+
+            val csUrlFromWriter =
                 writerTab.readFieldsOf(cs).firstOrNull { it.typeName == "java.lang.String" }
-                    ?: throw IllegalStateException("ContentState.url not found in WriterKt.tab")
+            val csUrlFd =
+                csCtorWrites
+                    .firstOrNull { it.typeName == "java.lang.String" }
+                    ?.also {
+                      if (csUrlFromWriter != null && it.name != csUrlFromWriter.name) {
+                        log(
+                            Log.WARN,
+                            "ContentState.url mismatch: ctor=${it.name} writer=${csUrlFromWriter.name}",
+                        )
+                      }
+                    }
+                    ?: csUrlFromWriter
+                    ?: throw IllegalStateException("ContentState.url not found")
 
             WritePath(
                 sessionStorageClass = saveMd.getClassInstance(loader),
@@ -492,11 +519,24 @@ class FenixSymbolResolver(
                     tabMd.readFieldsOf(rt).filter { it.typeName == ts.name },
                     "RecoverableTab.state",
                 )!!
-            // BrowserStateReaderKt.tab reads TabState.private first among TabState booleans
-            // (before index / hasFormData / desktopMode).
-            val tsPrivateFd =
+            // In TabState's primary constructor, private is the first boolean property (before
+            // index / hasFormData / desktopMode). BrowserStateReaderKt.tab also reads it first
+            // among TabState booleans.
+            val tsPrivateFromReader =
                 tabMd.readFieldsOf(ts).firstOrNull { it.typeName == "boolean" }
-                    ?: throw IllegalStateException("TabState.private not found in ReaderKt.tab")
+            val tsPrivateFd =
+                primaryConstructorWrites(ts)
+                    .firstOrNull { it.typeName == "boolean" }
+                    ?.also {
+                      if (tsPrivateFromReader != null && it.name != tsPrivateFromReader.name) {
+                        log(
+                            Log.WARN,
+                            "TabState.private mismatch: ctor=${it.name} reader=${tsPrivateFromReader.name}",
+                        )
+                      }
+                    }
+                    ?: tsPrivateFromReader
+                    ?: throw IllegalStateException("TabState.private not found")
 
             ReadPath(
                 browserStateReaderReadMethod = readMd.getMethodInstance(loader),
@@ -583,6 +623,16 @@ class FenixSymbolResolver(
             it.usingType == FieldUsingType.Read && it.field.declaredClassName == owner.name
           }
           .map { it.field }
+
+  private fun primaryConstructorWrites(owner: ClassData): List<FieldData> {
+    val ctor =
+        owner.methods
+            .filter { it.isConstructor && !Modifier.isStatic(it.modifiers) }
+            .maxByOrNull { it.paramCount } ?: return emptyList()
+    return ctor.usingFields
+        .filter { it.usingType == FieldUsingType.Write && it.field.declaredClassName == owner.name }
+        .map { it.field }
+  }
 
   private fun Field.accessible(): Field = apply { isAccessible = true }
 
