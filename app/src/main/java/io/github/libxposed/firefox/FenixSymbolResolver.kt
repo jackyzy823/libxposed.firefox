@@ -368,12 +368,12 @@ class FenixSymbolResolver(
           )
 
       fun findWriterTab(tss: ClassData): MethodData? =
-          uniqueOrNull(
-              methods["WriterKt.tab"].orEmpty().filter {
+          methods["WriterKt.tab"]
+              .orEmpty()
+              .filter {
                 it.paramTypeNames == listOf("android.util.JsonWriter", tss.name)
-              },
-              "BrowserStateWriterKt.tab",
-          )
+              }
+              .singleOrNull()
 
       fun findReaderSession(rbs: ClassData): MethodData? =
           uniqueOrNull(
@@ -385,13 +385,13 @@ class FenixSymbolResolver(
           )
 
       fun findReaderTab(rt: ClassData): MethodData? =
-          uniqueOrNull(
-              methods["ReaderKt.tab"].orEmpty().filter {
+          methods["ReaderKt.tab"]
+              .orEmpty()
+              .filter {
                 it.paramTypeNames.firstOrNull() == "android.util.JsonReader" &&
                     it.returnTypeName == rt.name
-              },
-              "BrowserStateReaderKt.tab",
-          )
+              }
+              .singleOrNull()
 
       val saveMethodData = browserStateCd?.let { findSaveMethod(it) }
       val writerStateMd = browserStateCd?.let { findWriterState(it) }
@@ -406,7 +406,8 @@ class FenixSymbolResolver(
             val cs = contentStateCd!!
             val saveMd = saveMethodData!!
             val writerState = writerStateMd!!
-            val writerTab = writerTabMd!!
+            // Fenix 163+ R8 inlines BrowserStateWriterKt.tab into BrowserStateWriterKt.state.
+            val writerTab = writerTabMd ?: writerState
 
             val writeMd =
                 uniqueOrNull(
@@ -500,7 +501,8 @@ class FenixSymbolResolver(
             val rt = recoverableTabCd!!
             val ts = tabStateCd!!
             val sessionMd = readerSessionMd!!
-            val tabMd = readerTabMd!!
+            // Fallback to browsingSession if R8 inlines BrowserStateReaderKt.tab into it.
+            val tabMd = readerTabMd ?: sessionMd
 
             val readMd =
                 uniqueOrNull(
