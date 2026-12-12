@@ -31,13 +31,23 @@ used by the Android module (no duplicated query logic) and runs it on the host J
 
 ## Requirements
 
-- JDK 21+
-- `git` and POSIX `sh`
+- JDK 21+ (`java` in `PATH`) and POSIX `sh`
 - `DEXKIT_JAR` + `DEXKIT_NATIVE_DIR` pointing to a host-built DexKit 2.x (`:dexkit:jar`), or an
-  existing checkout at `../DexKit` (relative to the workspace). If neither is found, `verify.sh`
-  clones and builds DexKit into `build/dexkit-host` automatically (requires `cmake`, a C++20
-  compiler, `zlib` headers, and `ANDROID_HOME` because DexKit's root Gradle build configures its
-  Android module).
+  existing checkout at `../DexKit` (relative to the workspace).
+
+If DexKit is not already built, `verify.sh` runs a preflight check before cloning/building into
+`build/dexkit-host` and reports anything missing **without installing or downloading packages**:
+
+- `git` (only if DexKit has not been cloned yet)
+- `cmake`
+- `ninja` (DexKit's CMake build uses the Ninja generator)
+- A C++20-capable compiler (`c++`, `g++`, or `clang++`)
+- `zlib` development headers and library (`zlib.h` and `-lz`, probed via the compiler)
+- `ANDROID_HOME` (or `ANDROID_SDK_ROOT` / `sdk.dir` in `local.properties`), because DexKit's root
+  Gradle build configures `:dexkit-android` even when only running `:dexkit:jar`
+
+When anything is missing, the script prints the exact items plus the package-manager command
+(`apt-get`, `dnf`, `pacman`, `apk`, or `brew`) for you to run manually, then exits.
 
 ## Usage
 
