@@ -43,8 +43,10 @@ If DexKit is not already built, `verify.sh` runs a preflight check before clonin
 - `ninja` (DexKit's CMake build uses the Ninja generator)
 - A C++20-capable compiler (`c++`, `g++`, or `clang++`)
 - `zlib` development headers and library (`zlib.h` and `-lz`, probed via the compiler)
-- `ANDROID_HOME` (or `ANDROID_SDK_ROOT` / `sdk.dir` in `local.properties`), because DexKit's root
-  Gradle build configures `:dexkit-android` even when only running `:dexkit:jar`
+
+No Android SDK or NDK is needed: DexKit is built with `:dexkit:jar --configure-on-demand`, which
+skips configuring `:dexkit-android` (the subproject that otherwise requires an SDK/NDK at
+configuration time).
 
 When anything is missing, the script prints the exact items plus the package-manager command
 (`apt-get`, `dnf`, `pacman`, `apk`, or `brew`) for you to run manually, then exits.

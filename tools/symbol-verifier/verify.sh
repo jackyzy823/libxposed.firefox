@@ -69,11 +69,6 @@ check_host_build_deps() {
     fi
   fi
 
-  sdk_dir=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-""}}
-  if [ -z "$sdk_dir" ] && [ ! -f "$src_dir/local.properties" ]; then
-    missing="$missing android-sdk"
-  fi
-
   if [ -z "$missing" ]; then
     return 0
   fi
@@ -87,7 +82,6 @@ check_host_build_deps() {
       c++-compiler) echo "  - C++ compiler (g++ or clang++)" >&2 ;;
       c++20-support) echo "  - C++20-capable compiler (DexKit Core requires -std=c++20; upgrade GCC/Clang)" >&2 ;;
       zlib-dev) echo "  - zlib development headers and library (zlib.h and -lz, used by DexKit's ZIP/DEX reader)" >&2 ;;
-      android-sdk) echo "  - Android SDK path (DexKit's root Gradle build configures :dexkit-android even for :dexkit:jar)" >&2 ;;
     esac
   done
 
@@ -150,14 +144,6 @@ check_host_build_deps() {
     fi
   fi
 
-  case " $missing " in
-    *" android-sdk "*)
-      echo "" >&2
-      echo "Set ANDROID_HOME to your Android SDK directory (or create $src_dir/local.properties with sdk.dir=...):" >&2
-      echo "  export ANDROID_HOME=/path/to/Android/Sdk" >&2
-      ;;
-  esac
-
   echo "" >&2
   echo "Alternatively, point DEXKIT_JAR and DEXKIT_NATIVE_DIR to a prebuilt DexKit host library." >&2
   return 1
@@ -175,7 +161,8 @@ if [ -z "$DEXKIT_JAR" ] || [ ! -f "$DEXKIT_JAR" ] || [ -z "$DEXKIT_NATIVE_DIR" ]
   fi
   (
     cd "$SRC_DIR"
-    sh gradlew :dexkit:jar --no-daemon
+    # --configure-on-demand skips :dexkit-android / :demo, so no Android SDK or NDK is needed.
+    sh gradlew :dexkit:jar --configure-on-demand --no-daemon
   )
   cp "$SRC_DIR/dexkit/build/libs/dexkit.jar" "$BOOTSTRAP_DIR/dexkit.jar"
   cp "$SRC_DIR/dexkit/build/library/$LIB_NAME" "$BOOTSTRAP_DIR/$LIB_NAME"
