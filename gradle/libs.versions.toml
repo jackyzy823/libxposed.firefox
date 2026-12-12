@@ -4,6 +4,7 @@ xposed-api = "102.0.0"
 xposed-service = "102.0.0"
 mozilla-components = "153.0.4"
 spotless = "8.10.0"
+dexkit = "2.3.1"
 
 [plugins]
 agp-app = { id = "com.android.application", version.ref = "agp" }
@@ -16,3 +17,4 @@ mozilla-components-browser-session-storage = { group = "org.mozilla.components",
 mozilla-components-browser-state = { group = "org.mozilla.components", name = "browser-state", version.ref = "mozilla-components"}
 mozilla-components-concept-storage = { group = "org.mozilla.components", name = "concept-storage", version.ref = "mozilla-components"}
 mozilla-components-concept-engine = { group = "org.mozilla.components", name = "concept-engine", version.ref = "mozilla-components"}
+dexkit = { group = "org.luckypray", name = "dexkit", version.ref = "dexkit"}

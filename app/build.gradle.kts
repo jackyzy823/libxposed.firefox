@@ -88,6 +88,7 @@ dependencies {
   compileOnly(libs.mozilla.components.concept.engine)
   // implementation(libs.libxposed.service)
   implementation(kotlin("reflect"))
+  implementation(libs.dexkit)
 }
 
 // tasks
