@@ -90,14 +90,15 @@ class ModuleMainKt : XposedModule() {
   //
 
   // T:Any -> requires T not-nullable
-  private fun <T : Any> objCopy(obj: T): T {
+  private fun <T : Any> objCopy(obj: T, resolvedCopyMethod: java.lang.reflect.Method? = null): T {
     val clazz = obj.javaClass
     val methods = clazz.declaredMethods
     val copyMethod =
-        methods.firstOrNull {
-          // log(Log.INFO, TAG, "finding copy method" + it)
-          it.name == "copy\$default"
-        }
+        resolvedCopyMethod
+            ?: methods.firstOrNull {
+              // log(Log.INFO, TAG, "finding copy method" + it)
+              it.name == "copy\$default"
+            }
             ?: methods
                 .filter { m ->
                   // In obfuscated builds (Fenix 162+), copy$default is renamed (e.g. a, l).
@@ -549,9 +550,9 @@ class ModuleMainKt : XposedModule() {
   //   return target
   // }
 
-  private fun tryObjCopy(obj: Any): Any? {
+  private fun tryObjCopy(obj: Any, copyMethod: java.lang.reflect.Method? = null): Any? {
     return try {
-      objCopy(obj)
+      objCopy(obj, copyMethod)
     } catch (t: Throwable) {
       log(Log.ERROR, TAG, "copy method not found or failed for ${obj.javaClass.name}", t)
       null
@@ -706,16 +707,17 @@ class ModuleMainKt : XposedModule() {
           if (url == "about:crashparent" || !isPrivate) {
             return@mapNotNull null
           }
-          val copyContent = tryObjCopy(content) ?: return@mapNotNull null
+          val copyContent =
+              tryObjCopy(content, write.contentStateCopyMethod) ?: return@mapNotNull null
           write.contentStatePrivateField.setBoolean(copyContent, false)
-          val copyTab = tryObjCopy(tab) ?: return@mapNotNull null
+          val copyTab = tryObjCopy(tab, write.tabSessionStateCopyMethod) ?: return@mapNotNull null
           write.tabSessionStateContentField.set(copyTab, copyContent)
           copyTab
         }
 
         if (privateTabs.isNotEmpty()) {
           // follow the setp in linkage mode, maybe make it a seperate function
-          val copyState = tryObjCopy(state)
+          val copyState = tryObjCopy(state, write.browserStateCopyMethod)
           if (copyState != null) {
             write.browserStateTabsField.set(copyState, privateTabs)
 
