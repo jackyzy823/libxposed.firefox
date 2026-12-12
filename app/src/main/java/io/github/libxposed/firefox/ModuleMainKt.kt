@@ -524,6 +524,93 @@ class ModuleMainKt : XposedModule() {
         TAG,
         "Calling onPackageReadyReflectStyle",
     )
+
+    // 162 (release & beta) crisis: only org.mozilla.fenix.* 's name is kept
+    // https://github.com/mozilla-firefox/firefox/commit/7aaa812fd8f3435c96ea278e393544a353f196e3
+    // https://bugzilla.mozilla.org/show_bug.cgi?id=2071819
+
+    // TODO use dexkit
+    // https://github.com/HighCapable/YukiHook https://github.com/HighCapable/KavaRef
+    // https://github.com/classgraph/classgraph
+
+    // How to find AbstractPrivateNotificationService
+    //  org.mozilla.fenix.session.PrivateNotificationService extends
+    // AbstractPrivateNotificationService
+
+    // Kimi think it is because
+    // [onTaskRemoved](android-components/components/feature/privatemode/src/main/java/mozilla/components/feature/privatemode/notification/AbstractPrivateNotificationService.kt) called when OS remove app from recent list.
+    // so store.dispatch(TabListAction.RemoveAllPrivateTabsAction)
+    // confirmed
+
+    // so now, we should only block the RemoveAllPrivateTabsAction only when it is called in
+    // AbstractPrivateNotificationService.onTaskRemoved
+    // hookonce may not work, since others will dispatch action too ?
+    val abstractPrivateNotificationService =
+        Class.forName(
+            "mozilla.components.feature.privatemode.notification.AbstractPrivateNotificationService",
+            true,
+            param.classLoader,
+        )
+
+    val intentClass =
+        Class.forName(
+            "android.content.Intent",
+            true,
+            param.classLoader,
+        )
+    val onTaskRemovedMethod =
+        abstractPrivateNotificationService.getDeclaredMethod("onTaskRemoved", intentClass)
+
+    // XposedHelpers.findAndHookMethod("mozilla.components.lib.state.Store", classLoader,
+    // "dispatch", "mozilla.components.lib.state.Action", new XC_MethodHook() {
+    val storeClass =
+        Class.forName(
+            "mozilla.components.lib.state.Store",
+            true,
+            param.classLoader,
+        )
+
+    val actionClass =
+        Class.forName(
+            "mozilla.components.lib.state.Action",
+            true,
+            param.classLoader,
+        )
+
+    val dispatchMethod = storeClass.getDeclaredMethod("dispatch", actionClass)
+
+    hook(onTaskRemovedMethod).intercept { chain ->
+      log(Log.INFO, TAG, "AbstractPrivateNotificationService:onTaskRemoved: call in " + process)
+      // onTaskRemoved not always call  dispach(RemoveAllPrivateTabsAction) because of
+      // ignreodactions, so we conditionally hook store.dispatch around onTaskRemoved
+
+      // before  dispach(RemoveAllPrivateTabsAction)
+      val conditionalHook =
+          hook(dispatchMethod).intercept { chain ->
+            val actionName = chain.args[0].javaClass.canonicalName
+            // What if 162+? how to compare?
+            if (
+                actionName ==
+                    "mozilla.components.browser.state.action.TabListAction.RemoveAllPrivateTabsAction"
+            ) {
+              // log(Log.INFO, TAG, "Store dispatch " + actionName + " in " + process)
+              log(
+                  Log.INFO,
+                  TAG,
+                  "AbstractPrivateNotificationService:onTaskRemoved dispatch RemoveAllPrivateTabsAction, so we block it. in " +
+                      process,
+              )
+              return@intercept null
+            }
+
+            chain.proceed()
+          }
+
+      chain.proceed()
+      // after dispach(RemoveAllPrivateTabsAction) or maybe not calling
+      conditionalHook.unhook()
+    }
+
     val filesdir = File(param.applicationInfo.dataDir, "files")
     // Reflect style
     val sessionStorageClass =
