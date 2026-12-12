@@ -9,7 +9,9 @@ import java.lang.reflect.Modifier
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.query.BatchFindClassUsingStrings
 import org.luckypray.dexkit.query.BatchFindMethodUsingStrings
+import org.luckypray.dexkit.query.FindMethod
 import org.luckypray.dexkit.query.enums.StringMatchType
+import org.luckypray.dexkit.query.matchers.MethodMatcher
 import org.luckypray.dexkit.result.ClassData
 import org.luckypray.dexkit.result.FieldData
 import org.luckypray.dexkit.result.FieldUsingType
@@ -413,8 +415,20 @@ class FenixSymbolResolver(
                           it.paramTypeNames == listOf(bs.name, "android.util.AtomicFile") &&
                           it.returnTypeName == "boolean"
                     },
-                    "BrowserStateWriter.write",
-                )!!
+                    "BrowserStateWriter.write (via WriterKt.state)",
+                )
+                    ?: uniqueOrNull(
+                        bridge.findMethod(
+                            FindMethod()
+                                .matcher(
+                                    MethodMatcher()
+                                        .modifiers(Modifier.PUBLIC or Modifier.STATIC)
+                                        .returnType("boolean")
+                                        .paramTypes(bs.name, "android.util.AtomicFile")
+                                )
+                        ),
+                        "BrowserStateWriter.write (by signature)",
+                    )!!
 
             // BrowserStateWriterKt.state writes selectedTabId (only String of BrowserState),
             // iterates tabs (only List of BrowserState) and filters tab.content.private
@@ -496,8 +510,20 @@ class FenixSymbolResolver(
                           it.paramTypeNames[1] == "android.util.AtomicFile" &&
                           it.returnTypeName == rbs.name
                     },
-                    "BrowserStateReader.read",
-                )!!
+                    "BrowserStateReader.read (via ReaderKt.browsingSession)",
+                )
+                    ?: uniqueOrNull(
+                        bridge.findMethod(
+                            FindMethod()
+                                .matcher(
+                                    MethodMatcher()
+                                        .modifiers(Modifier.PUBLIC or Modifier.STATIC)
+                                        .returnType(rbs.name)
+                                        .paramTypes(null, "android.util.AtomicFile", null)
+                                )
+                        ),
+                        "BrowserStateReader.read (by signature)",
+                    )!!
 
             val rbsTabsFd =
                 uniqueOrNull(
