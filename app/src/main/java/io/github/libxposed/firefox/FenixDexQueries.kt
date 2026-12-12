@@ -16,6 +16,7 @@ data class DexWriteSymbols(
     val sessionStorageSave: MethodData,
     val browserState: ClassData,
     val browserStateTabs: FieldData,
+    val browserStateSelectedTabId: FieldData,
     val browserStateCopy: MethodData?,
     val tabSessionState: ClassData,
     val tabSessionStateContent: FieldData,
@@ -246,15 +247,32 @@ object FenixDexQueries {
           // BrowserStateWriterKt.state writes selectedTabId (only String of BrowserState),
           // iterates tabs (only List of BrowserState) and filters tab.content.private
           // (only boolean of ContentState read there).
+          // When WriterKt.tab is inlined into WriterKt.state (Fenix 163+), fields such as
+          // TabSessionState.content are read multiple times; deduplicate by field name first.
           val bsTabsFd =
               unique(
-                  writerState.readFieldsOf(bs).filter { it.typeName == "java.util.List" },
+                  writerState
+                      .readFieldsOf(bs)
+                      .filter { it.typeName == "java.util.List" }
+                      .distinctBy { it.name },
                   "BrowserState.tabs",
+                  errors,
+              )
+          val bsSelectedTabIdFd =
+              unique(
+                  writerState
+                      .readFieldsOf(bs)
+                      .filter { it.typeName == "java.lang.String" }
+                      .distinctBy { it.name },
+                  "BrowserState.selectedTabId",
                   errors,
               )
           val tssContentFd =
               unique(
-                  writerState.readFieldsOf(tss).filter { it.typeName == cs.name },
+                  writerState
+                      .readFieldsOf(tss)
+                      .filter { it.typeName == cs.name }
+                      .distinctBy { it.name },
                   "TabSessionState.content",
                   errors,
               )
@@ -262,13 +280,11 @@ object FenixDexQueries {
           // Kotlin data class primary constructors assign this.f0 = p0, this.f1 = p1, ... in
           // declaration order. For ContentState, constructor param 0 is url and param 1 is
           // private. Cross-check with BrowserStateWriterKt.state / .tab field reads.
+          // WriterKt.state reads ContentState.private first (in the !tab.content.private filter)
+          // before any inlined WriterKt.tab reads (e.g. desktopMode).
           val csCtorWrites = primaryConstructorWrites(cs)
           val csPrivateFromWriter =
-              unique(
-                  writerState.readFieldsOf(cs).filter { it.typeName == "boolean" },
-                  "ContentState.private",
-                  errors,
-              )
+              writerState.readFieldsOf(cs).firstOrNull { it.typeName == "boolean" }
           val csPrivateFd =
               csCtorWrites
                   .firstOrNull { it.typeName == "boolean" }
@@ -297,6 +313,7 @@ object FenixDexQueries {
               sessionStorageSave = requireNotNull(saveMd),
               browserState = bs,
               browserStateTabs = requireNotNull(bsTabsFd),
+              browserStateSelectedTabId = requireNotNull(bsSelectedTabIdFd),
               browserStateCopy = findCopyDefault(bs, errors),
               tabSessionState = tss,
               tabSessionStateContent = requireNotNull(tssContentFd),
@@ -361,7 +378,7 @@ object FenixDexQueries {
               )
           val rtStateFd =
               unique(
-                  tabMd.readFieldsOf(rt).filter { it.typeName == ts.name },
+                  tabMd.readFieldsOf(rt).filter { it.typeName == ts.name }.distinctBy { it.name },
                   "RecoverableTab.state",
                   errors,
               )
