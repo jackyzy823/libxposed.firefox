@@ -535,7 +535,30 @@ class ModuleMainKt : XposedModule() {
 
     // How to find AbstractPrivateNotificationService
     //  org.mozilla.fenix.session.PrivateNotificationService extends
-    // AbstractPrivateNotificationService
+    // AbstractPrivateNotificationService , so find the parent of PrivateNotificationService
+    //  onTaskRemoved is not obfuscated , since it is from android service
+
+    // How to find mozilla.components.lib.state.Store
+    // AbstractPrivateNotificationService (obfuscated) has getStore, it's return value's type is BrowserStore,
+    // BrowserStore extends Store, dispatch is not obfuscated
+    //
+
+    // How to find mozilla.components.browser.state.action.TabListAction.RemoveAllPrivateTabsAction
+    // i think no way....
+    // ok other data class in TabListAction accept arguments, except RemoveAllPrivateTabsAction  and  RemoveAllNormalTabsAction , so it's ok to compare both RemoveAllPrivateTabsAction and RemoveAllNormalTabsAction here. since only RemoveAllPrivateTabsAction will have opportunity to trigger.
+    // and data class reflected to
+    //     public static final class d extends m2i {
+    //      public static final d a = new d();
+    //    }
+    // have no other methods, only a variable of self instance?
+
+
+    // "mozilla.components.lib.state.Action" is used to for `dispatch`'s parameter, we just try search dispatch with one argument. so don't find this is ok.
+
+    // "mozilla.components.browser.session.storage.SessionStorage", has a `this.logger = new Logger("SessionStorage");` in constructor ... TODO others
+    //
+
+
 
     // Kimi think it is because
     // [onTaskRemoved](android-components/components/feature/privatemode/src/main/java/mozilla/components/feature/privatemode/notification/AbstractPrivateNotificationService.kt) called when OS remove app from recent list.
