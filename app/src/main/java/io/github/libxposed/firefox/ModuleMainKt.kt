@@ -13,6 +13,7 @@ import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 import io.github.libxposed.api.XposedModuleInterface.SystemServerStartingParam
 import java.io.File
+import java.lang.reflect.Modifier
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.SecureRandom
@@ -90,39 +91,69 @@ class ModuleMainKt : XposedModule() {
 
   // T:Any -> requires T not-nullable
   private fun <T : Any> objCopy(obj: T): T {
+    val clazz = obj.javaClass
+    val methods = clazz.declaredMethods
     val copyMethod =
-        obj::class
-            .java
-            .getDeclaredMethods()
-            .filter {
-              // log(Log.INFO, TAG, "finding copy method" + it)
-              it.name == "copy\$default"
-            }
-            .first()
+        methods.firstOrNull {
+          // log(Log.INFO, TAG, "finding copy method" + it)
+          it.name == "copy\$default"
+        }
+            ?: methods
+                .filter { m ->
+                  // In obfuscated builds (Fenix 162+), copy$default is renamed (e.g. a, l).
+                  // Identify it structurally: static, returns own class, takes own class first
+                  // and ends with int mask(s) (plus an optional Object marker in unminified jars).
+                  Modifier.isStatic(m.modifiers) &&
+                      m.returnType == clazz &&
+                      m.parameterTypes.firstOrNull() == clazz &&
+                      hasTrailingMask(m.parameterTypes)
+                }
+                .maxByOrNull { it.parameterCount }
+            ?: throw NoSuchMethodException("No copy method found on ${clazz.name}")
+
     val paramTypes = copyMethod.parameterTypes
-    val fieldSize = obj::class.java.getDeclaredFields().size
+    val hasObjectMarker =
+        paramTypes.lastOrNull() == Any::class.java &&
+            paramTypes.getOrNull(paramTypes.size - 2) == Int::class.javaPrimitiveType
+    val maskEndIndex = if (hasObjectMarker) paramTypes.size - 2 else paramTypes.size - 1
+
     // Calculate the number of copy$default's mask. It is dependes on how many fields do a data
     // class have. (not how many arguments in copy$default function)
     // Int max is 2^32 (aka -1) which could represents for 32 fields.
     // if 32 < fields <= 64, you need two 2 to represents it. and so on.
     // Bits of mask 1: use original object's field 0: use arguments passed by copy$default
-    val marks = fieldSize / 32 + 1
+    //
+    // Every int mask bit set to 1 (-1) tells copy$default to copy the field from obj instead of
+    // using the corresponding argument. All trailing int parameters are set to -1 so we do not
+    // depend on the exact field/mask count (R8 may strip unused parameters or the Object marker).
+    val maskStartIndex =
+        (maskEndIndex downTo 1).takeWhile { paramTypes[it] == Int::class.javaPrimitiveType }.last()
+    if (maskStartIndex > maskEndIndex) {
+      throw IllegalArgumentException("No int mask in ${copyMethod.name} on ${clazz.name}")
+    }
 
     // log(Log.INFO, TAG, "Calc mask: " + marks + " for: args count " + fieldSize)
 
     val dummyArgs =
         Array(paramTypes.size) { i ->
-          if (i == 0) {
-            obj
-          } else if (i >= paramTypes.size - marks) {
-            -1 as Int
-          } else {
-            getDefaultValue(paramTypes[i])
+          when {
+            i == 0 -> obj
+            i in maskStartIndex..maskEndIndex -> -1
+            else -> getDefaultValue(paramTypes[i])
           }
         }
 
     // since copy$default is static , so this is null
+    @Suppress("UNCHECKED_CAST")
     return copyMethod.invoke(null, *dummyArgs) as T
+  }
+
+  private fun hasTrailingMask(paramTypes: Array<Class<*>>): Boolean {
+    if (paramTypes.size < 2) return false
+    val last = paramTypes.last()
+    if (last == Int::class.javaPrimitiveType) return true
+    return last == Any::class.java &&
+        paramTypes.getOrNull(paramTypes.size - 2) == Int::class.javaPrimitiveType
   }
 
   // Use AES/GCM/NoPadding
@@ -518,46 +549,11 @@ class ModuleMainKt : XposedModule() {
   //   return target
   // }
 
-  private fun findClassOrNull(
-      loader: ClassLoader,
-      name: String,
-      initialize: Boolean = false,
-  ): Class<*>? {
-    return try {
-      Class.forName(name, initialize, loader)
-    } catch (t: Throwable) {
-      log(Log.ERROR, TAG, "Class not found: $name", t)
-      null
-    }
-  }
-
-  private fun findFieldOrNull(clazz: Class<*>, name: String): java.lang.reflect.Field? {
-    return try {
-      clazz.getDeclaredField(name).apply { isAccessible = true }
-    } catch (t: Throwable) {
-      log(Log.ERROR, TAG, "Field not found: ${clazz.name}.$name", t)
-      null
-    }
-  }
-
-  private fun findMethodOrNull(
-      clazz: Class<*>,
-      name: String,
-      vararg parameterTypes: Class<*>,
-  ): java.lang.reflect.Method? {
-    return try {
-      clazz.getDeclaredMethod(name, *parameterTypes)
-    } catch (t: Throwable) {
-      log(Log.ERROR, TAG, "Method not found: ${clazz.name}.$name", t)
-      null
-    }
-  }
-
   private fun tryObjCopy(obj: Any): Any? {
     return try {
       objCopy(obj)
     } catch (t: Throwable) {
-      log(Log.ERROR, TAG, "copy\$default not found or failed for ${obj.javaClass.name}", t)
+      log(Log.ERROR, TAG, "copy method not found or failed for ${obj.javaClass.name}", t)
       null
     }
   }
@@ -607,62 +603,63 @@ class ModuleMainKt : XposedModule() {
     // Logger("SessionStorage");` in constructor ... TODO others
     //
 
-    // Kimi think it is because
-    // [onTaskRemoved](android-components/components/feature/privatemode/src/main/java/mozilla/components/feature/privatemode/notification/AbstractPrivateNotificationService.kt) called when OS remove app from recent list.
-    // so store.dispatch(TabListAction.RemoveAllPrivateTabsAction)
-    // confirmed
+    val resolver =
+        FenixSymbolResolver(param.classLoader) { priority, msg, tr ->
+          if (tr != null) {
+            log(priority, TAG, msg, tr)
+          } else {
+            log(priority, TAG, msg)
+          }
+        }
+    val symbols = resolver.resolve()
+    log(Log.INFO, TAG, "Symbol resolution mode: ${symbols.mode}")
+    val filesdir = File(param.applicationInfo.dataDir, "files")
 
-    // so now, we should only block the RemoveAllPrivateTabsAction only when it is called in
-    // AbstractPrivateNotificationService.onTaskRemoved
-    // hookonce may not work, since others will dispatch action too ?
-    val abstractPrivateNotificationService =
-        findClassOrNull(
-            param.classLoader,
-            "mozilla.components.feature.privatemode.notification.AbstractPrivateNotificationService",
-            true,
-        ) ?: return
+    symbols.cleanupPath?.let { installCleanupHook(it) }
+        ?: log(Log.ERROR, TAG, "Cleanup hook not installed: symbols unresolved")
 
-    val intentClass =
-        findClassOrNull(
-            param.classLoader,
-            "android.content.Intent",
-            true,
-        ) ?: return
-    val onTaskRemovedMethod =
-        findMethodOrNull(abstractPrivateNotificationService, "onTaskRemoved", intentClass) ?: return
+    symbols.writePath?.let { installWriteHook(it, filesdir) }
+        ?: log(Log.ERROR, TAG, "Write hook not installed: symbols unresolved")
 
-    // XposedHelpers.findAndHookMethod("mozilla.components.lib.state.Store", classLoader,
-    // "dispatch", "mozilla.components.lib.state.Action", new XC_MethodHook() {
-    val storeClass =
-        findClassOrNull(
-            param.classLoader,
-            "mozilla.components.lib.state.Store",
-            true,
-        ) ?: return
+    // In obfuscated builds, if we failed to resolve the write path we cannot persist newly opened
+    // private tabs. Disable private tab restoration as well so the user immediately sees a private
+    // tab count of 0 on startup instead of unknowingly losing newly opened tabs later.
+    if (symbols.mode == ObfuscationMode.OBFUSCATED && symbols.writePath == null) {
+      log(
+          Log.ERROR,
+          TAG,
+          "Write path unresolved in obfuscated build; disabling private tab restore (private tab count will be 0)",
+      )
+      return
+    }
+    symbols.readPath?.let { installReadHook(it, filesdir) }
+        ?: log(Log.ERROR, TAG, "Read hook not installed: symbols unresolved")
+  }
 
-    val actionClass =
-        findClassOrNull(
-            param.classLoader,
-            "mozilla.components.lib.state.Action",
-            true,
-        ) ?: return
+  // Kimi think it is because
+  // [onTaskRemoved](android-components/components/feature/privatemode/src/main/java/mozilla/components/feature/privatemode/notification/AbstractPrivateNotificationService.kt) called when OS remove app from recent list.
+  // so store.dispatch(TabListAction.RemoveAllPrivateTabsAction)
+  // confirmed
 
-    val dispatchMethod = findMethodOrNull(storeClass, "dispatch", actionClass) ?: return
-
-    hook(onTaskRemovedMethod).intercept { chain ->
+  // so now, we should only block the RemoveAllPrivateTabsAction only when it is called in
+  // AbstractPrivateNotificationService.onTaskRemoved
+  // hookonce may not work, since others will dispatch action too ?
+  // XposedHelpers.findAndHookMethod("mozilla.components.lib.state.Store", classLoader,
+  // "dispatch", "mozilla.components.lib.state.Action", new XC_MethodHook() {
+  private fun installCleanupHook(cleanup: CleanupPath) {
+    // AbstractPrivateNotificationService.onTaskRemoved dispatches
+    // TabListAction.RemoveAllPrivateTabsAction when the task is swiped away. Only block that
+    // specific singleton dispatch while onTaskRemoved is running.
+    hook(cleanup.onTaskRemovedMethod).intercept { chain ->
       log(Log.INFO, TAG, "AbstractPrivateNotificationService:onTaskRemoved: call in " + process)
       // onTaskRemoved not always call  dispach(RemoveAllPrivateTabsAction) because of
       // ignreodactions, so we conditionally hook store.dispatch around onTaskRemoved
 
       // before  dispach(RemoveAllPrivateTabsAction)
       val conditionalHook =
-          hook(dispatchMethod).intercept { chain ->
-            val actionName = chain.args[0].javaClass.canonicalName
+          hook(cleanup.storeDispatchMethod).intercept { dispatchChain ->
             // What if 162+? how to compare?
-            if (
-                actionName ==
-                    "mozilla.components.browser.state.action.TabListAction.RemoveAllPrivateTabsAction"
-            ) {
+            if (dispatchChain.args[0] === cleanup.removeAllPrivateTabsAction) {
               // log(Log.INFO, TAG, "Store dispatch " + actionName + " in " + process)
               log(
                   Log.INFO,
@@ -672,8 +669,7 @@ class ModuleMainKt : XposedModule() {
               )
               return@intercept null
             }
-
-            chain.proceed()
+            dispatchChain.proceed()
           }
 
       try {
@@ -683,96 +679,46 @@ class ModuleMainKt : XposedModule() {
         conditionalHook.unhook()
       }
     }
+  }
 
-    val filesdir = File(param.applicationInfo.dataDir, "files")
-    // Reflect style
-    val sessionStorageClass =
-        findClassOrNull(
-            param.classLoader,
-            "mozilla.components.browser.session.storage.SessionStorage",
-            true,
-        ) ?: return
-    val browserStateClass =
-        findClassOrNull(
-            param.classLoader,
-            "mozilla.components.browser.state.state.BrowserState",
-            false,
-        ) ?: return
-
-    // since this is a public field, we don't need to set isAccessible
-    val browserStateTabsField = findFieldOrNull(browserStateClass, "tabs") ?: return
-
-    val tabSessionStateClass =
-        findClassOrNull(
-            param.classLoader,
-            "mozilla.components.browser.state.state.TabSessionState",
-            false,
-        ) ?: return
-    val tabSessionStateContentStateField =
-        findFieldOrNull(tabSessionStateClass, "content") ?: return
-
-    val contentStateClass =
-        findClassOrNull(
-            param.classLoader,
-            "mozilla.components.browser.state.state.ContentState",
-            false,
-        ) ?: return
-    // private is not a valid javaname
-    val contentStatePrivateField = findFieldOrNull(contentStateClass, "private") ?: return
-    val contentStateUrlField = findFieldOrNull(contentStateClass, "url") ?: return
-
-    // val browserStateClass =
-    // param.classLoader.loadClass("mozilla.components.browser.state.state.BrowserState");
-    val saveMethod = findMethodOrNull(sessionStorageClass, "save", browserStateClass) ?: return
-
-    val browserStateWriterClass =
-        findClassOrNull(
-            param.classLoader,
-            "mozilla.components.browser.session.storage.serialize.BrowserStateWriter",
-            false,
-        ) ?: return
-
-    // is AtomicFile from here the same as target one?
-    // Yes since AtomicFile's classloader is not from fenix, module and fenix share same classloader
-    // of atomicfile
-    val browserStateWriterWriteMethod =
-        findMethodOrNull(
-            browserStateWriterClass,
-            "write",
-            browserStateClass,
-            AtomicFile::class.java,
-        ) ?: return
-
-    // val atomicFileClass = Class.forName("android.util.AtomicFile", false, param.classLoader)
-    // val browserStateWriterWriteMethod =
-    //     browserStateWriterClass.getDeclaredMethod("write", browserStateClass, atomicFileClass)
-
-    hook(saveMethod).intercept { chain ->
+  // Reflect style
+  // since this is a public field, we don't need to set isAccessible
+  // private is not a valid javaname
+  // val browserStateClass =
+  // param.classLoader.loadClass("mozilla.components.browser.state.state.BrowserState");
+  // is AtomicFile from here the same as target one?
+  // Yes since AtomicFile's classloader is not from fenix, module and fenix share same classloader
+  // of atomicfile
+  // val atomicFileClass = Class.forName("android.util.AtomicFile", false, param.classLoader)
+  // val browserStateWriterWriteMethod =
+  //     browserStateWriterClass.getDeclaredMethod("write", browserStateClass, atomicFileClass)
+  private fun installWriteHook(write: WritePath, filesdir: File) {
+    hook(write.saveMethod).intercept { chain ->
       try {
-        // List<TabSessionState>
         val state = chain.args[0]
-        val tabs = browserStateTabsField.get(state) as? List<*> ?: return@intercept chain.proceed()
+        val tabs =
+            write.browserStateTabsField.get(state) as? List<*> ?: return@intercept chain.proceed()
         val privateTabs = tabs.mapNotNull { tab ->
           tab ?: return@mapNotNull null
-          val content = tabSessionStateContentStateField.get(tab) ?: return@mapNotNull null
-          val isPrivate = contentStatePrivateField.getBoolean(content)
-          val url = contentStateUrlField.get(content) as? String
+          val content = write.tabSessionStateContentField.get(tab) ?: return@mapNotNull null
+          val isPrivate = write.contentStatePrivateField.getBoolean(content)
+          val url = write.contentStateUrlField.get(content) as? String
           if (url == "about:crashparent" || !isPrivate) {
             return@mapNotNull null
           }
           val copyContent = tryObjCopy(content) ?: return@mapNotNull null
-          contentStatePrivateField.setBoolean(copyContent, false)
+          write.contentStatePrivateField.setBoolean(copyContent, false)
           val copyTab = tryObjCopy(tab) ?: return@mapNotNull null
-          tabSessionStateContentStateField.set(copyTab, copyContent)
+          write.tabSessionStateContentField.set(copyTab, copyContent)
           copyTab
         }
 
         if (privateTabs.isNotEmpty()) {
+          // follow the setp in linkage mode, maybe make it a seperate function
           val copyState = tryObjCopy(state)
           if (copyState != null) {
-            browserStateTabsField.set(copyState, privateTabs)
+            write.browserStateTabsField.set(copyState, privateTabs)
 
-            // follow the setp in linkage mode, maybe make it a seperate function
             val cur = File(filesdir, "mozilla_components_session_storage_private-${process}.txt")
             if (cur.exists()) {
               try {
@@ -791,7 +737,6 @@ class ModuleMainKt : XposedModule() {
                         ),
                         "mozilla_components_session_storage_private-${process}.bak.enc",
                     )
-                // write bak to downloads/encbak
                 encSave(bak, encbak)
               } catch (e: Throwable) {
                 log(Log.INFO, TAG, "Backup or encrypt file failed", e)
@@ -805,8 +750,7 @@ class ModuleMainKt : XposedModule() {
                     )
                 )
 
-            val status = browserStateWriterWriteMethod.invoke(null, copyState, dst) as Boolean
-            // TODO enc? write to /data/files and then encrypt to downloads?
+            val status = write.browserStateWriterWriteMethod.invoke(null, copyState, dst) as Boolean
             if (status) {
               try {
                 val enccur =
@@ -818,10 +762,8 @@ class ModuleMainKt : XposedModule() {
                     )
                 encSave(cur, enccur)
               } catch (e: Throwable) {
-
                 log(Log.INFO, TAG, "Enc file failed", e)
               }
-              // TODO write to downloads enc
             }
           }
         }
@@ -831,87 +773,35 @@ class ModuleMainKt : XposedModule() {
 
       chain.proceed()
     }
+  }
 
-    val browserStateReaderClass =
-        findClassOrNull(
-            param.classLoader,
-            "mozilla.components.browser.session.storage.serialize.BrowserStateReader",
-            false,
-        ) ?: return
-    val engineClass =
-        findClassOrNull(param.classLoader, "mozilla.components.concept.engine.Engine", false)
-            ?: return
-    // Beta version 152.0b10 is CrashDao_Impl$$ExternalSyntheticLambda5 ??
-    // 152.0b1 ModalBottomSheetKt$$ExternalSyntheticLambda9; ??
-    // but in 151.0b10 and 153.0b1 is SessionStorage$$ExternalSyntheticLambda0 again
-    // val lambdaClass =
-    //     Class.forName(
-    //
-    // "mozilla.components.browser.session.storage.SessionStorage\$\$ExternalSyntheticLambda0",
-    //         false,
-    //         param.classLoader,
-    //     )
+  // Beta version 152.0b10 is CrashDao_Impl$$ExternalSyntheticLambda5 ??
+  // 152.0b1 ModalBottomSheetKt$$ExternalSyntheticLambda9; ??
+  // but in 151.0b10 and 153.0b1 is SessionStorage$$ExternalSyntheticLambda0 again
+  // val lambdaClass =
+  //     Class.forName(
+  //
+  // "mozilla.components.browser.session.storage.SessionStorage\$\$ExternalSyntheticLambda0",
+  //         false,
+  //         param.classLoader,
+  //     )
 
-    // use iteration filter? only match first two arguments class of "read"
-    // it looks like kotlin lambda is buggy?
-    val readMethod =
-        browserStateReaderClass
-            .getDeclaredMethods()
-            .filter {
-              it.name == "read" &&
-                  it.parameterCount == 3 &&
-                  it.parameterTypes[0] == engineClass &&
-                  it.parameterTypes[1] == AtomicFile::class.java
-            }
-            .firstOrNull()
-    if (readMethod == null) {
-      log(Log.ERROR, TAG, "Method not found: ${browserStateReaderClass.name}.read")
-      return
-    }
+  // use iteration filter? only match first two arguments class of "read"
+  // it looks like kotlin lambda is buggy?
+  // // Original one
+  // val readMethod =
+  //     browserStateReaderClass.getDeclaredMethod(
+  //         "read",
+  //         engineClass,
+  //         AtomicFile::class.java,
+  //         lambdaClass,
+  //     )
 
-    // // Original one
-    // val readMethod =
-    //     browserStateReaderClass.getDeclaredMethod(
-    //         "read",
-    //         engineClass,
-    //         AtomicFile::class.java,
-    //         lambdaClass,
-    //     )
-
-    // val readMethod =
-    //     browserStateReaderClass.getDeclaredMethod("read", engineClass, atomicFileClass,
-    // lambdaClass)
-
-    val recoverableBrowserStateClass =
-        findClassOrNull(
-            param.classLoader,
-            "mozilla.components.browser.session.storage.RecoverableBrowserState",
-            false,
-        ) ?: return
-
-    val recoverableBrowserStateClassTabsField =
-        findFieldOrNull(recoverableBrowserStateClass, "tabs") ?: return
-    val recoverableBrowserStateClassSelectedTabIdField =
-        findFieldOrNull(recoverableBrowserStateClass, "selectedTabId") ?: return
-
-    val recoverableTabClass =
-        findClassOrNull(
-            param.classLoader,
-            "mozilla.components.browser.state.state.recover.RecoverableTab",
-            false,
-        ) ?: return
-
-    val recoverableTabClassStateField = findFieldOrNull(recoverableTabClass, "state") ?: return
-
-    val tabStateClass =
-        findClassOrNull(
-            param.classLoader,
-            "mozilla.components.browser.state.state.recover.TabState",
-            false,
-        ) ?: return
-
-    val tabStateClassPrivateField = findFieldOrNull(tabStateClass, "private") ?: return
-
+  // val readMethod =
+  //     browserStateReaderClass.getDeclaredMethod("read", engineClass, atomicFileClass,
+  // lambdaClass)
+  private fun installReadHook(read: ReadPath, filesdir: File) {
+    val readMethod = read.browserStateReaderReadMethod
     hook(readMethod).intercept { chain ->
       val engine = chain.args[0]
       val callback = chain.args[2]
@@ -930,18 +820,19 @@ class ModuleMainKt : XposedModule() {
                   .invoke(null, engine, src, callback)
           if (res != null) {
             // make res (RecoverableBrowserState -> tab .private to true)
-            // merge result and res and let  store.dispatch
+            // merge result and res and let store.dispatch
             val privateTabs =
-                (recoverableBrowserStateClassTabsField.get(res) as? List<*>)?.onEach { tab ->
-                  val tabState = recoverableTabClassStateField.get(tab)
-                  tabStateClassPrivateField.setBoolean(tabState, true)
+                (read.recoverableBrowserStateTabsField.get(res) as? List<*>)?.onEach { tab ->
+                  val tabState = read.recoverableTabStateField.get(tab)
+                  read.tabStatePrivateField.setBoolean(tabState, true)
                 }
 
             if (result != null && privateTabs != null) {
-              val originalTabs = recoverableBrowserStateClassTabsField.get(result) as List<*>
-              val joinTabs = originalTabs + privateTabs
+              val originalTabs = read.recoverableBrowserStateTabsField.get(result) as List<*>
+              // RecoverableBrowserState.tabs is narrowed to ArrayList in obfuscated builds.
+              val joinTabs = ArrayList(originalTabs).apply { addAll(privateTabs) }
 
-              recoverableBrowserStateClassTabsField.set(result, joinTabs)
+              read.recoverableBrowserStateTabsField.set(result, joinTabs)
               // since normal recovertabs will find selectedTab in normal tabs only, because it can
               // read
               // normal.json only
@@ -951,16 +842,16 @@ class ModuleMainKt : XposedModule() {
               // so let's change this!
 
               // set to ours
-              recoverableBrowserStateClassSelectedTabIdField.set(
+              read.recoverableBrowserStateSelectedTabIdField.set(
                   result,
-                  recoverableBrowserStateClassSelectedTabIdField.get(res),
+                  read.recoverableBrowserStateSelectedTabIdField.get(res),
               )
 
               log(
                   Log.INFO,
                   TAG,
                   "StateReader custom merge result selectedTabid ?" +
-                      recoverableBrowserStateClassSelectedTabIdField.get(result),
+                      read.recoverableBrowserStateSelectedTabIdField.get(result),
               )
             } else if (result == null) {
               result = res
