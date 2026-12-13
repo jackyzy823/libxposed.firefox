@@ -123,6 +123,9 @@ class ModuleMainKt : XposedModule() {
     // Int max is 2^32 (aka -1) which could represents for 32 fields.
     // if 32 < fields <= 64, you need two 2 to represents it. and so on.
     // Bits of mask 1: use original object's field 0: use arguments passed by copy$default
+    // val fieldSize = obj::class.java.getDeclaredFields().size
+    // val marks = fieldSize / 32 + 1
+
     //
     // Every int mask bit set to 1 (-1) tells copy$default to copy the field from obj instead of
     // using the corresponding argument. All trailing int parameters are set to -1 so we do not
@@ -645,8 +648,6 @@ class ModuleMainKt : XposedModule() {
   // so now, we should only block the RemoveAllPrivateTabsAction only when it is called in
   // AbstractPrivateNotificationService.onTaskRemoved
   // hookonce may not work, since others will dispatch action too ?
-  // XposedHelpers.findAndHookMethod("mozilla.components.lib.state.Store", classLoader,
-  // "dispatch", "mozilla.components.lib.state.Action", new XC_MethodHook() {
   private fun installCleanupHook(cleanup: CleanupPath) {
     // AbstractPrivateNotificationService.onTaskRemoved dispatches
     // TabListAction.RemoveAllPrivateTabsAction when the task is swiped away. Only block that
@@ -682,20 +683,10 @@ class ModuleMainKt : XposedModule() {
     }
   }
 
-  // Reflect style
-  // since this is a public field, we don't need to set isAccessible
-  // private is not a valid javaname
-  // val browserStateClass =
-  // param.classLoader.loadClass("mozilla.components.browser.state.state.BrowserState");
-  // is AtomicFile from here the same as target one?
-  // Yes since AtomicFile's classloader is not from fenix, module and fenix share same classloader
-  // of atomicfile
-  // val atomicFileClass = Class.forName("android.util.AtomicFile", false, param.classLoader)
-  // val browserStateWriterWriteMethod =
-  //     browserStateWriterClass.getDeclaredMethod("write", browserStateClass, atomicFileClass)
   private fun installWriteHook(write: WritePath, filesdir: File) {
     hook(write.saveMethod).intercept { chain ->
       try {
+        // argument type: List<TabSessionState>
         val state = chain.args[0]
         val tabs =
             write.browserStateTabsField.get(state) as? List<*> ?: return@intercept chain.proceed()
@@ -739,6 +730,7 @@ class ModuleMainKt : XposedModule() {
                         ),
                         "mozilla_components_session_storage_private-${process}.bak.enc",
                     )
+                // write bak to downloads/encbak
                 encSave(bak, encbak)
               } catch (e: Throwable) {
                 log(Log.INFO, TAG, "Backup or encrypt file failed", e)
@@ -753,6 +745,7 @@ class ModuleMainKt : XposedModule() {
                 )
 
             val status = write.browserStateWriterWriteMethod.invoke(null, copyState, dst) as Boolean
+            // TODO enc? write to /data/files and then encrypt to downloads?
             if (status) {
               try {
                 val enccur =
@@ -766,6 +759,7 @@ class ModuleMainKt : XposedModule() {
               } catch (e: Throwable) {
                 log(Log.INFO, TAG, "Enc file failed", e)
               }
+              // TODO write to downloads enc
             }
           }
         }
@@ -777,32 +771,32 @@ class ModuleMainKt : XposedModule() {
     }
   }
 
-  // Beta version 152.0b10 is CrashDao_Impl$$ExternalSyntheticLambda5 ??
-  // 152.0b1 ModalBottomSheetKt$$ExternalSyntheticLambda9; ??
-  // but in 151.0b10 and 153.0b1 is SessionStorage$$ExternalSyntheticLambda0 again
-  // val lambdaClass =
-  //     Class.forName(
-  //
-  // "mozilla.components.browser.session.storage.SessionStorage\$\$ExternalSyntheticLambda0",
-  //         false,
-  //         param.classLoader,
-  //     )
-
-  // use iteration filter? only match first two arguments class of "read"
-  // it looks like kotlin lambda is buggy?
-  // // Original one
-  // val readMethod =
-  //     browserStateReaderClass.getDeclaredMethod(
-  //         "read",
-  //         engineClass,
-  //         AtomicFile::class.java,
-  //         lambdaClass,
-  //     )
-
-  // val readMethod =
-  //     browserStateReaderClass.getDeclaredMethod("read", engineClass, atomicFileClass,
-  // lambdaClass)
   private fun installReadHook(read: ReadPath, filesdir: File) {
+    // Beta version 152.0b10 is CrashDao_Impl$$ExternalSyntheticLambda5 ??
+    // 152.0b1 ModalBottomSheetKt$$ExternalSyntheticLambda9; ??
+    // but in 151.0b10 and 153.0b1 is SessionStorage$$ExternalSyntheticLambda0 again
+    // val lambdaClass =
+    //     Class.forName(
+    //
+    // "mozilla.components.browser.session.storage.SessionStorage\$\$ExternalSyntheticLambda0",
+    //         false,
+    //         param.classLoader,
+    //     )
+
+    // use iteration filter? only match first two arguments class of "read"
+    // it looks like kotlin lambda is buggy?
+    // // Original one
+    // val readMethod =
+    //     browserStateReaderClass.getDeclaredMethod(
+    //         "read",
+    //         engineClass,
+    //         AtomicFile::class.java,
+    //         lambdaClass,
+    //     )
+
+    // val readMethod =
+    //     browserStateReaderClass.getDeclaredMethod("read", engineClass, atomicFileClass,
+    // lambdaClass)
     val readMethod = read.browserStateReaderReadMethod
     hook(readMethod).intercept { chain ->
       val engine = chain.args[0]
@@ -823,6 +817,8 @@ class ModuleMainKt : XposedModule() {
           if (res != null) {
             // make res (RecoverableBrowserState -> tab .private to true)
             // merge result and res and let store.dispatch
+
+            // TODO tabparition
             val privateTabs =
                 (read.recoverableBrowserStateTabsField.get(res) as? List<*>)?.onEach { tab ->
                   val tabState = read.recoverableTabStateField.get(tab)

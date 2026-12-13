@@ -136,6 +136,7 @@ class FenixSymbolResolver(
               sessionStorageClass = sessionStorage,
               saveMethod = sessionStorage.getDeclaredMethod("save", browserState),
               browserStateClass = browserState,
+              // since this is a public field, we don't need to set isAccessible
               browserStateTabsField =
                   browserState.getDeclaredField("tabs").apply { isAccessible = true },
               browserStateCopyMethod = null,
@@ -146,9 +147,20 @@ class FenixSymbolResolver(
               contentStateClass = contentState,
               contentStateUrlField =
                   contentState.getDeclaredField("url").apply { isAccessible = true },
+              // private is not a valid javaname
               contentStatePrivateField =
                   contentState.getDeclaredField("private").apply { isAccessible = true },
               contentStateCopyMethod = null,
+              // is AtomicFile from here the same as target one?
+              // Yes since AtomicFile's classloader is not from fenix, module and fenix share same
+              // classloader
+              // of atomicfile
+
+              // val atomicFileClass = Class.forName("android.util.AtomicFile", false,
+              // param.classLoader)
+              // val browserStateWriterWriteMethod =
+              //     browserStateWriterClass.getDeclaredMethod("write", browserStateClass,
+              // atomicFileClass)
               browserStateWriterWriteMethod =
                   writer.getDeclaredMethod("write", browserState, AtomicFile::class.java),
           )
